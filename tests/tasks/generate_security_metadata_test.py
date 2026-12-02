@@ -1664,6 +1664,137 @@ def test_pnc_sbom_pedigree_is_merged_not_replaced(
     assert sbom["serialNumber"] != pnc_sbom["serialNumber"]
 
 
+_GUAVA_20_PURL = "pkg:maven/com.google.guava/guava@20.0.0.rhlw-00001?type=jar"
+
+
+def _guava_pnc_sbom(ancestor_version: str) -> dict:
+    """PNC SBOM of guava 20.0.0.rhlw-00001 (shape of the SBOM Pulp serves)."""
+    return {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "version": 1,
+        "metadata": {"timestamp": "2026-11-27T00:00:00+00:00"},
+        "components": [
+            {
+                "bom-ref": _GUAVA_20_PURL,
+                "group": "com.google.guava",
+                "name": "guava",
+                "version": "20.0.0.rhlw-00001",
+                "type": "library",
+                "purl": _GUAVA_20_PURL,
+                "pedigree": {
+                    "ancestors": [
+                        {
+                            "group": "com.google.guava",
+                            "name": "guava",
+                            "purl": (
+                                "pkg:maven/com.google.guava/guava@"
+                                f"{ancestor_version}?type=jar"
+                            ),
+                            "type": "library",
+                            "version": ancestor_version,
+                        }
+                    ]
+                },
+            }
+        ],
+    }
+
+
+def _run_guava_build(
+    ctx: GlobalContext, tmp_path: Path, sbom: dict | None
+) -> tuple[object, MagicMock, MagicMock, Path]:
+    """Run generate-security-metadata on the guava 20.0.0.rhlw-00001 gav-index."""
+    index_dir = tmp_path / "index"
+    index_dir.mkdir()
+    gav = "com.google.guava:guava:20.0.0.rhlw-00001"
+    data = {
+        "buildId": "guava-20",
+        "created": "2026-11-27T10:00:00+00:00",
+        "primaryGav": gav,
+        "gavs": [gav],
+        "vulns": ["CVE-2023-2976"],
+    }
+    (index_dir / "gav-index.json").write_text(json.dumps(data))
+    workdir = tmp_path / "workdir"
+    _create_extract_result(workdir, create_repo=False)
+    upstream_dir = (
+        workdir / "upstream-sboms" / "com/google/guava/guava/20.0.0.rhlw-00001"
+    )
+    upstream_dir.mkdir(parents=True)
+    if sbom is not None:
+        (upstream_dir / "guava-20.0.0.rhlw-00001.bom.json").write_text(
+            json.dumps(sbom)
+        )
+    output_dir = workdir / "security_metadata"
+    with (
+        patch(
+            "slan_cuan.tasks.generate_security_metadata.process_osv",
+            return_value=[],
+        ) as mock_osv,
+        patch(
+            "slan_cuan.tasks.generate_security_metadata._generate_vex_from_index"
+        ) as mock_vex,
+    ):
+        result = _invoke(CliRunner(), index_dir, output_dir, ctx, workdir=workdir)
+    return result, mock_osv, mock_vex, output_dir
+
+
+def test_upstream_base_from_pnc_sbom_pedigree(
+    ctx: GlobalContext, tmp_path: Path
+) -> None:
+    """OSV, SBOM and VEX of guava 20.0.0.rhlw-00001 name 20.0 (LWLP-5842).
+
+    Not 20.0.0, the version without its rhlw suffix.
+    """
+    result, mock_osv, mock_vex, output_dir = _run_guava_build(
+        ctx, tmp_path, _guava_pnc_sbom("20.0")
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Upstream base 20.0 from the PNC SBOM pedigree" in result.output
+    assert mock_osv.call_args.args[0]["upstreamVersion"] == "20.0"
+    assert mock_vex.call_args.args[0]["version"]["upstream"] == "20.0"
+    sbom = json.loads(
+        (
+            output_dir
+            / "enriched-sboms/com/google/guava/guava/20.0.0.rhlw-00001"
+            / "guava-20.0.0.rhlw-00001.bom.json"
+        ).read_text()
+    )
+    pedigree = sbom["components"][0]["pedigree"]
+    assert [a["version"] for a in pedigree["ancestors"]] == ["20.0"]
+    assert "guava 20.0. Build 20.0.0.rhlw-00001." in pedigree["notes"]
+
+
+def test_upstream_base_without_pnc_sbom_is_stripped(
+    ctx: GlobalContext, tmp_path: Path
+) -> None:
+    """Without a PNC SBOM the base is the version without its suffix."""
+    result, mock_osv, mock_vex, _ = _run_guava_build(ctx, tmp_path, None)
+
+    assert result.exit_code == 0, result.output
+    assert (
+        "No PNC SBOM for com.google.guava:guava:20.0.0.rhlw-00001"
+        in result.output
+    )
+    assert "upstreamVersion" not in mock_osv.call_args.args[0]
+    assert mock_vex.call_args.args[0]["version"]["upstream"] == "20.0.0"
+
+
+def test_upstream_base_ignores_ancestor_of_another_release(
+    ctx: GlobalContext, tmp_path: Path
+) -> None:
+    """An ancestor that can't be this build's base keeps the stripped base."""
+    result, mock_osv, _, _ = _run_guava_build(
+        ctx, tmp_path, _guava_pnc_sbom("21.0")
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "has no usable pedigree ancestor" in result.output
+    assert "upstreamVersion" not in mock_osv.call_args.args[0]
+
+
 def test_upstream_sbom_enriched(ctx: GlobalContext, tmp_path: Path) -> None:
     """When an upstream SBOM exists, its fields are preserved after enrichment."""
     index_dir = tmp_path / "index"

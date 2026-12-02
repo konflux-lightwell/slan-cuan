@@ -20,7 +20,13 @@ import click
 import mmh3
 from fath_cuan.ecosystems import _OSV_ECOSYSTEM, coordinate_from_purl
 from fath_cuan.index_builder import migrate_document
-from fath_cuan.workflow import process_osv, process_vex, resolve_module_vulns
+from fath_cuan.workflow import (
+    primary_coordinate,
+    process_osv,
+    process_vex,
+    resolve_module_vulns,
+    with_sbom_upstream_version,
+)
 
 from slan_cuan import oci
 from slan_cuan.models import (
@@ -452,6 +458,56 @@ def _load_upstream_sbom(
         except (json.JSONDecodeError, OSError):
             continue
     return None, None
+
+
+def _apply_pnc_upstream_version(
+    index_data: dict, upstream_sboms_dir: Path
+) -> dict:
+    """Take the Maven upstream base from the primary's PNC SBOM (LWLP-5842).
+
+    PME/GME build ``20.0`` as ``20.0.0.rhlw-00001`` and ``32.1.2-jre`` as
+    ``32.1.2.jre-rhlw-00001``, so the version without its ``rhlw`` suffix is
+    the OSGi form, not the version Maven Central publishes. PNC records the
+    exact version in the SBOM's ``pedigree.ancestors``; fath-cuan puts it in
+    the index (``upstreamVersion`` / ``version.upstream``), which the OSV
+    advisories, the enriched SBOMs and the VEX all read. Without an SBOM or
+    a usable ancestor the index is returned unchanged (stripped base).
+    """
+    if not upstream_sboms_dir.is_dir():
+        return index_data
+    try:
+        primary = primary_coordinate(index_data)
+    except ValueError:
+        return index_data
+    if primary.ecosystem != "maven":
+        return index_data
+    group_id, artifact_id = primary.name.split(":", 1)
+    version = primary.version
+    if any(
+        "/" in value or "\\" in value or ".." in value
+        for value in (group_id, artifact_id, version)
+    ):
+        return index_data
+    sbom, path = _load_upstream_sbom(
+        upstream_sboms_dir, group_id, artifact_id, version
+    )
+    if sbom is None or path is None:
+        click.echo(
+            f"No PNC SBOM for {primary.name}:{version}; upstream base "
+            f"{primary.base_version} (the version without its suffix)."
+        )
+        return index_data
+    updated, base = with_sbom_upstream_version(index_data, sbom)
+    if base is None:
+        click.echo(
+            f"WARNING: PNC SBOM {path.name} has no usable pedigree ancestor; "
+            f"upstream base {primary.base_version} (the version without its "
+            f"suffix).",
+            err=True,
+        )
+        return index_data
+    click.echo(f"Upstream base {base} from the PNC SBOM pedigree ({path.name}).")
+    return updated
 
 
 def _enrich_sbom(
@@ -1023,6 +1079,13 @@ def generate_security_metadata(
     if advisory_id:
         index_data["advisory_id"] = advisory_id
 
+    # The upstream base comes from the PNC SBOM pedigree, before anything
+    # names it (LWLP-5842). Upstream SBOMs are captured by the extract task
+    # into workdir/upstream-sboms/. This directory may not exist
+    # (non-maven, or a deliverable without PNC SBOMs).
+    upstream_sboms_dir = workdir / EXTRACT_UPSTREAM_SBOMS_DIRNAME
+    index_data = _apply_pnc_upstream_version(index_data, upstream_sboms_dir)
+
     # Place every vulnerability on the module(s) that fix it, once, and use
     # that placement for the OSV advisories, the enriched SBOMs and the VEX:
     # one advisory, one SBOM and one VEX per module that has a fix
@@ -1076,10 +1139,6 @@ def generate_security_metadata(
         ts_now = _normalize_build_timestamp(build_index.get("created"))
         fixed_index = _fixed_modules_index(build_index, module_vulns)
 
-        # Upstream SBOMs are captured by the extract task into
-        # workdir/upstream-sboms/. This directory may not exist
-        # (non-maven, or a deliverable without PNC SBOMs).
-        upstream_sboms_dir = workdir / EXTRACT_UPSTREAM_SBOMS_DIRNAME
         sbom_serial_numbers = _generate_sboms_from_index(
             fixed_index,
             output_dir,
