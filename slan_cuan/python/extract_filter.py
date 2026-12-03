@@ -33,6 +33,11 @@ from slan_cuan.tasks.build_index import (
 )
 from slan_cuan.utils import write_tekton_result
 
+_PYTHON_PREDICATE_TYPES = (
+    "https://slsa.dev/provenance/v1",
+    "https://slsa.dev/provenance/v0.2",
+)
+
 
 @click.command("extract-filter")
 @click.option(
@@ -120,6 +125,8 @@ def extract_filter(
             provenance_key,
             registry_auth_file,
             verbose=ctx.verbose,
+            predicate_types=_PYTHON_PREDICATE_TYPES,
+            fallback_on_predicate_mismatch=True,
         )
 
     # 3. Filter against the build-index.

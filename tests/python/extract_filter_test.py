@@ -64,6 +64,7 @@ class TestExtractFilterCommand:
             "sha256:cafe",
         )
 
+    @pytest.mark.parametrize("version", ["v1", "v0.2", "verification-error"])
     @patch(_LOAD)
     @patch(_RUN)
     @patch(_PULL)
@@ -74,8 +75,9 @@ class TestExtractFilterCommand:
         mock_load: MagicMock,
         runner: CliRunner,
         tmp_path: Path,
+        version: str,
     ) -> None:
-        """Extract, fetch provenance, and filter in one command."""
+        """Verify and preserve the statement used by downstream wheel signing."""
         self._wire(
             mock_pull,
             mock_run,
@@ -85,6 +87,41 @@ class TestExtractFilterCommand:
                 "other-9.9.9.tar.gz": b"other",
             },
         )
+        v1 = "https://slsa.dev/provenance/v1"
+        legacy = "https://slsa.dev/provenance/v0.2"
+        statement = {
+            "predicateType": v1 if version == "v1" else legacy,
+            "predicate": (
+                {"buildDefinition": {"externalParameters": {"runSpec": {}}}}
+                if version == "v1"
+                else {"invocation": {"parameters": {"PACKAGE": "Flask"}}}
+            ),
+        }
+
+        def verify(cmd, **kwargs):
+            if f"--type={v1}" in cmd:
+                if version == "verification-error":
+                    return MagicMock(
+                        returncode=1, stdout="", stderr="bad signing key"
+                    )
+                if version == "v0.2":
+                    return MagicMock(
+                        returncode=1,
+                        stdout="",
+                        stderr=(
+                            "none of the attestations matched the predicate "
+                            f"type: {v1}, found: {legacy}"
+                        ),
+                    )
+            elif f"--type={legacy}" not in cmd:
+                return MagicMock(
+                    returncode=1, stdout="", stderr="unexpected type"
+                )
+            return MagicMock(
+                returncode=0, stdout=_envelope_stdout(statement), stderr=""
+            )
+
+        mock_run.side_effect = verify
         snapshot = _make_snapshot(tmp_path, [IMAGE])
         files_dir = tmp_path / "files"
         results_dir = tmp_path / "results"
@@ -103,7 +140,27 @@ class TestExtractFilterCommand:
                 str(files_dir),
             ],
         )
+        types = [
+            arg
+            for call in mock_run.call_args_list
+            for arg in call.args[0]
+            if arg.startswith("--type=")
+        ]
+        if version == "verification-error":
+            assert res.exit_code == 1
+            assert "bad signing key" in res.output
+            assert types == [f"--type={v1}"]
+            assert not (
+                files_dir / "chains-provenance" / "sha256:1111.json"
+            ).exists()
+            return
+
         assert res.exit_code == 0, res.output
+        assert types == (
+            [f"--type={v1}"]
+            if version == "v1"
+            else [f"--type={v1}", f"--type={legacy}"]
+        )
         assert "Filtered payload: 2 kept, 1 removed." in res.output
 
         # In-scope wheel kept, out-of-scope sdist moved, provenance saved
@@ -112,7 +169,7 @@ class TestExtractFilterCommand:
         filtered_dir = tmp_path / "files-filtered"
         assert (filtered_dir / "other-9.9.9.tar.gz").exists()
         provenance = files_dir / "chains-provenance" / "sha256:1111.json"
-        assert json.loads(provenance.read_text()) == {"predicate": {}}
+        assert json.loads(provenance.read_text()) == statement
 
         # Results and report
         assert (results_dir / "CONSUMED_BUILD_INDEX_DIGEST").read_text() == (

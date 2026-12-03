@@ -48,6 +48,7 @@ def fetch_chains_provenance(
     *,
     predicate_types: Sequence[str] = ("slsaprovenance",),
     select: Callable[[list[dict]], dict] | None = None,
+    fallback_on_predicate_mismatch: bool = False,
 ) -> Path:
     """Fetch, verify, and save a Tekton Chains attestation for an image.
 
@@ -55,11 +56,11 @@ def fetch_chains_provenance(
     against ``key_ref``, picks one decoded in-toto statement, and writes it
     to ``provenance_dir/<digest>.json``.
 
-    cosign is run once per entry in ``predicate_types``. A type whose
-    cosign call fails, or an envelope line that can't be decoded, is
-    skipped. Note that this also hides a real cosign error on one type
-    when another type succeeds. All decoded payloads are collected in
-    invocation order.
+    By default, cosign runs once per entry in ``predicate_types``.
+    Failed calls and undecodable envelope lines are skipped, and all
+    decoded payloads are collected in invocation order. With
+    ``fallback_on_predicate_mismatch`` enabled, a successful verification
+    ends the search, and only a predicate mismatch advances it.
 
     Args:
         image_ref_str: Image reference; must include a digest.
@@ -71,6 +72,8 @@ def fetch_chains_provenance(
         select: Picks the payload to save from the non-empty candidate
             list; must raise if none is acceptable. Defaults to the
             first candidate.
+        fallback_on_predicate_mismatch: Try the next predicate type only
+            when cosign reports that no attestation matched the current type.
 
     Returns:
         Path to the written JSON file.
@@ -121,16 +124,16 @@ def fetch_chains_provenance(
                 cmd, capture_output=True, text=True, check=False, env=env
             )
             if result.returncode != 0:
-                # A single predicate type failing isn't fatal on its
-                # own — it just contributes no candidates. Only
-                # raised if every type fails (below).
-                failures.append((predicate_type, result.stderr.strip()))
+                stderr = result.stderr.strip()
+                failures.append((predicate_type, stderr))
+                if fallback_on_predicate_mismatch and (
+                    "none of the attestations matched the predicate type: "
+                    f"{predicate_type}, found:" not in stderr
+                ):
+                    break
                 continue
             any_type_succeeded = True
-            stdout = result.stdout.strip()
-            if not stdout:
-                continue
-            for line in stdout.splitlines():
+            for line in result.stdout.splitlines():
                 # A malformed/undecodable envelope line isn't fatal
                 # to the invocation either — it just contributes no
                 # candidate, consistent with how a whole predicate
@@ -141,6 +144,8 @@ def fetch_chains_provenance(
                 except (ValueError, KeyError):
                     continue
                 candidates.append(payload)
+            if fallback_on_predicate_mismatch:
+                break
 
         # Order matters: a cosign infrastructure failure (bad key,
         # unreachable registry/tlog, ...) on every type must surface
