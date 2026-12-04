@@ -126,7 +126,7 @@ def extract_filter(
             registry_auth_file,
             verbose=ctx.verbose,
             predicate_types=_PYTHON_PREDICATE_TYPES,
-            fallback_on_predicate_mismatch=True,
+            stop_on_success=True,
         )
 
     # 3. Filter against the build-index.

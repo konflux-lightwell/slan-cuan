@@ -64,7 +64,17 @@ class TestExtractFilterCommand:
             "sha256:cafe",
         )
 
-    @pytest.mark.parametrize("version", ["v1", "v0.2", "verification-error"])
+    @pytest.mark.parametrize(
+        "version",
+        [
+            "v1",
+            "v0.2",
+            "changed-message",
+            "no-stderr",
+            "verification-error",
+            "all-fail",
+        ],
+    )
     @patch(_LOAD)
     @patch(_RUN)
     @patch(_PULL)
@@ -100,9 +110,17 @@ class TestExtractFilterCommand:
 
         def verify(cmd, **kwargs):
             if f"--type={v1}" in cmd:
-                if version == "verification-error":
+                if version in ("verification-error", "all-fail"):
                     return MagicMock(
                         returncode=1, stdout="", stderr="bad signing key"
+                    )
+                if version in ("changed-message", "no-stderr"):
+                    return MagicMock(
+                        returncode=1,
+                        stdout="",
+                        stderr="different mismatch wording"
+                        if version == "changed-message"
+                        else "",
                     )
                 if version == "v0.2":
                     return MagicMock(
@@ -113,6 +131,10 @@ class TestExtractFilterCommand:
                             f"type: {v1}, found: {legacy}"
                         ),
                     )
+            elif version == "all-fail":
+                return MagicMock(
+                    returncode=1, stdout="", stderr="legacy verification failed"
+                )
             elif f"--type={legacy}" not in cmd:
                 return MagicMock(
                     returncode=1, stdout="", stderr="unexpected type"
@@ -146,10 +168,11 @@ class TestExtractFilterCommand:
             for arg in call.args[0]
             if arg.startswith("--type=")
         ]
-        if version == "verification-error":
+        if version == "all-fail":
             assert res.exit_code == 1
             assert "bad signing key" in res.output
-            assert types == [f"--type={v1}"]
+            assert "legacy verification failed" in res.output
+            assert types == [f"--type={v1}", f"--type={legacy}"]
             assert not (
                 files_dir / "chains-provenance" / "sha256:1111.json"
             ).exists()

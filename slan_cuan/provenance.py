@@ -48,7 +48,7 @@ def fetch_chains_provenance(
     *,
     predicate_types: Sequence[str] = ("slsaprovenance",),
     select: Callable[[list[dict]], dict] | None = None,
-    fallback_on_predicate_mismatch: bool = False,
+    stop_on_success: bool = False,
 ) -> Path:
     """Fetch, verify, and save a Tekton Chains attestation for an image.
 
@@ -59,8 +59,8 @@ def fetch_chains_provenance(
     By default, cosign runs once per entry in ``predicate_types``.
     Failed calls and undecodable envelope lines are skipped, and all
     decoded payloads are collected in invocation order. With
-    ``fallback_on_predicate_mismatch`` enabled, a successful verification
-    ends the search, and only a predicate mismatch advances it.
+    ``stop_on_success`` enabled, a successful verification ends the
+    search; any failed verification advances to the next predicate type.
 
     Args:
         image_ref_str: Image reference; must include a digest.
@@ -72,8 +72,8 @@ def fetch_chains_provenance(
         select: Picks the payload to save from the non-empty candidate
             list; must raise if none is acceptable. Defaults to the
             first candidate.
-        fallback_on_predicate_mismatch: Try the next predicate type only
-            when cosign reports that no attestation matched the current type.
+        stop_on_success: Stop trying predicate types after the first
+            successful cosign verification.
 
     Returns:
         Path to the written JSON file.
@@ -126,11 +126,6 @@ def fetch_chains_provenance(
             if result.returncode != 0:
                 stderr = result.stderr.strip()
                 failures.append((predicate_type, stderr))
-                if fallback_on_predicate_mismatch and (
-                    "none of the attestations matched the predicate type: "
-                    f"{predicate_type}, found:" not in stderr
-                ):
-                    break
                 continue
             any_type_succeeded = True
             for line in result.stdout.splitlines():
@@ -144,7 +139,7 @@ def fetch_chains_provenance(
                 except (ValueError, KeyError):
                     continue
                 candidates.append(payload)
-            if fallback_on_predicate_mismatch:
+            if stop_on_success:
                 break
 
         # Order matters: a cosign infrastructure failure (bad key,
