@@ -141,7 +141,7 @@ spec:
     - name: extract
       # Re-pin to an immutable @sha256: digest once the slan-cuan release
       # containing javascript extract ships.
-      image: quay.io/light-factory/slan-cuan:latest@sha256:7ada6db821a1a7d1aaefa04257cd4a6335de6987fd6f9c654dd4a0634ba75a53
+      image: quay.io/light-factory/slan-cuan:latest@sha256:8917b6c7eff3735c1f36363d5756c5c3e007bcfdec1b33490d407a857cf807ee
       imagePullPolicy: Always
       computeResources:
         limits:
