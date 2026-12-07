@@ -131,7 +131,7 @@ class TestExtractFilterCommand:
                             f"type: {v1}, found: {legacy}"
                         ),
                     )
-            elif version == "all-fail":
+            elif version in ("v1", "all-fail"):
                 return MagicMock(
                     returncode=1, stdout="", stderr="legacy verification failed"
                 )
@@ -179,11 +179,7 @@ class TestExtractFilterCommand:
             return
 
         assert res.exit_code == 0, res.output
-        assert types == (
-            [f"--type={v1}"]
-            if version == "v1"
-            else [f"--type={v1}", f"--type={legacy}"]
-        )
+        assert types == [f"--type={v1}", f"--type={legacy}"]
         assert "Filtered payload: 2 kept, 1 removed." in res.output
 
         # In-scope wheel kept, out-of-scope sdist moved, provenance saved
@@ -204,6 +200,66 @@ class TestExtractFilterCommand:
         assert report["kept_count"] == 2
 
         mock_load.assert_called_once_with(IMAGE, None, verbose=False)
+
+    @pytest.mark.parametrize("case", ["duplicate", "same-type", "both-types"])
+    @patch(_LOAD)
+    @patch(_RUN)
+    @patch(_PULL)
+    def test_requires_one_distinct_verified_statement(
+        self, mock_pull, mock_run, mock_load, runner, tmp_path, case
+    ) -> None:
+        """Reject conflicting verified provenance; tolerate identical copies."""
+        self._wire(mock_pull, mock_run, mock_load, {})
+        statement = {
+            "predicateType": "https://slsa.dev/provenance/v1",
+            "predicate": {"buildDefinition": {}},
+        }
+        other = {
+            "predicateType": (
+                "https://slsa.dev/provenance/v0.2"
+                if case == "both-types"
+                else "https://slsa.dev/provenance/v1"
+            ),
+            "predicate": {"different": True},
+        }
+        first = _envelope_stdout(statement)
+        if case == "duplicate":
+            # Key ordering does not make a distinct statement.
+            first += _envelope_stdout(dict(reversed(list(statement.items()))))
+        elif case == "same-type":
+            first += _envelope_stdout(other)
+        mock_run.side_effect = [
+            MagicMock(returncode=0, stdout=first, stderr=""),
+            MagicMock(
+                returncode=0 if case == "both-types" else 1,
+                stdout=_envelope_stdout(other) if case == "both-types" else "",
+                stderr="",
+            ),
+        ]
+        snapshot = _make_snapshot(tmp_path, [IMAGE])
+        files_dir = tmp_path / "files"
+        res = runner.invoke(
+            main,
+            [
+                "python",
+                "extract-filter",
+                "--snapshot-path",
+                str(snapshot),
+                "--files-dir",
+                str(files_dir),
+            ],
+        )
+        provenance = files_dir / "chains-provenance" / "sha256:1111.json"
+        if case == "duplicate":
+            assert res.exit_code == 0, res.output
+            assert json.loads(provenance.read_text()) == statement
+        else:
+            assert res.exit_code == 1, res.output
+            assert (
+                "Multiple distinct verified provenance statements" in res.output
+            )
+            assert not provenance.exists()
+            mock_load.assert_not_called()
 
     @patch(_LOAD)
     @patch(_RUN)

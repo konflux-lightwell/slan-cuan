@@ -39,6 +39,17 @@ _PYTHON_PREDICATE_TYPES = (
 )
 
 
+def _select_unique_provenance(candidates: list[dict]) -> dict:
+    """Require one distinct verified statement, allowing identical copies."""
+    first = candidates[0]
+    if any(candidate != first for candidate in candidates[1:]):
+        raise click.ClickException(
+            "Multiple distinct verified provenance statements found; "
+            "expected one unambiguous statement"
+        )
+    return first
+
+
 @click.command("extract-filter")
 @click.option(
     "--snapshot-path",
@@ -126,7 +137,7 @@ def extract_filter(
             registry_auth_file,
             verbose=ctx.verbose,
             predicate_types=_PYTHON_PREDICATE_TYPES,
-            stop_on_success=True,
+            select=_select_unique_provenance,
         )
 
     # 3. Filter against the build-index.

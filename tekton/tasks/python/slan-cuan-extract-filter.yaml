@@ -17,8 +17,9 @@ spec:
     it against build-index purls in a single TaskRun, using
     `slan-cuan python extract-filter`. Reads the component images from
     the snapshot spec, pulls their distribution files into the payload
-    directory, and verifies Tekton Chains SLSA v1 provenance for each
-    image with a v0.2 fallback on predicate mismatch. The downstream
+    directory, and checks both Tekton Chains SLSA v1 and v0.2 provenance
+    for each image, requiring one distinct verified statement while
+    allowing identical duplicates. The downstream
     rh-sign-python-wheels task uses chains-provenance/ to build PEP 740
     attestations. Filtering moves out-of-scope
     distribution files (wheels/sdists/sidecars) to a filtered
