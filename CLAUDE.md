@@ -4,25 +4,44 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-**slan-cuan** is the release pipeline for Red Hat Lightwell's Java artifacts. It is a Python CLI application packaged in a container image alongside Tekton Task definitions. The container image produced by this repository serves double duty: it provides both the Tekton Tasks (for Konflux pipeline orchestration) and the Python application that those Tasks execute.
+**slan-cuan** is the release pipeline for Red Hat Lightwell's artifacts across language ecosystems (Java/Maven, Python, JavaScript/npm). It is a Python CLI application packaged in a container image alongside Tekton Task definitions. The container image produced by this repository serves double duty: it provides both the Tekton Tasks (for Konflux pipeline orchestration) and the Python application that those Tasks execute.
 
-Lightwell backports security fixes (CVEs) onto older versions of open-source Java libraries. `balor-cuan` builds the patched artifacts; `slan-cuan` releases them.
+Lightwell backports security fixes (CVEs) onto older versions of open-source libraries. Upstream builders (e.g. PNC for Java, Konflux component builds for Python/npm) produce the patched artifacts; `slan-cuan` releases them.
 
 ## Architecture
 
 ### Release Pipeline Stages
 
-The application processes Java artifacts through these stages:
+The shared stages are common to all ecosystems; each ecosystem plugs in its own extract/publish logic:
 
-1. **Extract** -- Pull artifacts from the container image produced by PNC (Project Newcastle)
-2. **Identify** -- Determine required components, Maven coordinates (GAV), and metadata
-3. **Sign** -- Cryptographically sign the artifacts
+1. **Extract** -- Pull artifacts from the build's container image (Java: PNC image; Python/JavaScript: component images listed in the Konflux snapshot)
+2. **Identify** -- Determine components, coordinates (Maven GAV / PyPI / npm purl), and metadata
+3. **Sign / attest** -- Java: sign artifacts on RADAS. JavaScript: cosign-signed npm attestations. Python: Tekton Chains provenance fetched, release payload filtered against build-index purls
 4. **Register** -- Upload SBOMs and attestations to Atlas/Trustify (TPA) for vulnerability cross-referencing
-5. **Publish** -- Push signed artifacts to Pulp for distribution via `packages.redhat.com`
+5. **Publish** -- Push artifacts to Pulp (Maven, Python, npm, or file repositories) for distribution via `packages.redhat.com`
+
+JavaScript additionally maintains npm "Trusted Libraries" compliance records (levels and dependency gaps) in OCI via the `javascript closure` commands.
+
+### Repository Layout
+
+Shared core and per-ecosystem packages live side by side; ecosystem-specific code must not leak into the shared core.
+
+- `slan_cuan/` -- shared core: `cli.py` (entrypoint), `models.py`, `oci.py`, `snapshot.py`, `provenance.py` (Chains), `http.py`, `utils/`
+- `slan_cuan/tasks/` -- ecosystem-agnostic commands (`register`, `generate-security-metadata[-from-snapshot]`, build-index helper)
+- `slan_cuan/java/` -- Java: `extract`, `sign`, `publish`, `inject-sboms`, Maven/OSV helpers
+- `slan_cuan/python/` -- Python: `extract-filter`, `publish`, PyPI filename/purl kernel
+- `slan_cuan/javascript/` -- JavaScript/npm: `extract`, `upload`, `closure` (compliance graph), attestation, SBOM, provenance, semver
+- `slan_cuan/pulp/` -- Pulp REST clients (Maven/file/npm/python) plus a wrapper around the `hosted-pulp` CLI binary (installed in the image, used by Python publish)
+- `slan_cuan/trustify/` -- Trustify (TPA) client
+- `tekton/tasks/` -- Task manifests (Java and ecosystem-agnostic at top level; `python/`, `javascript/` per ecosystem)
+- `tekton/tasks/npm/` + `scripts/npm/` -- older shell-script-based npm tasks, not backed by CLI subcommands
+- `tests/` and `slan_cuan/**/*_test.py` -- unit tests live beside modules (`*_test.py`); `tests/integrity/` holds CLI<->Tekton contract tests, driven off the real Task YAMLs and a vendored `release-service-catalog` pipeline fixture (`vendor/release-service-utils` is a git submodule)
 
 ### CLI Structure
 
-Each subcommand maps 1:1 to a Tekton Task. The Tekton Task YAML invokes the corresponding subcommand inside the container image.
+Top-level group `slan-cuan` (`slan_cuan/cli.py`) with global options `--verbose`, `--dry-run`, `--ca-cert`, `--tekton-results-dir`. Ecosystem-agnostic and Java commands are top-level (`extract`, `sign`, `inject-sboms`, `publish`, `register`, `generate-security-metadata`, `generate-security-metadata-from-snapshot`); Python and JavaScript commands are grouped (`slan-cuan python ...`, `slan-cuan javascript ...`, `slan-cuan javascript closure ...`). New ecosystems get their own package and command group.
+
+Each subcommand that runs in a pipeline maps 1:1 to a Tekton Task; a few `javascript closure` commands (`seed`, `rebalance`, `show`, `show-index`) are ops-only with no Task.
 
 For details on the subcommand pattern and environment variable conventions, see [CLI documentation](docs/cli.md).
 
@@ -32,46 +51,50 @@ For details on the subcommand pattern and environment variable conventions, see 
 
 ### Container Image Layout
 
-The single container image contains:
+The single container image (based on the Konflux `task-runner` image) contains:
 - The Python CLI application (entrypoint)
 - Tekton Task YAML definitions (embedded at `/tekton/tasks/`)
+- Supporting binaries: `cosign` (npm attestation signing), `hosted-pulp` (pinned by job id + sha256 in the Dockerfile), `kubectl`, `oras`/Tekton tooling from the base image
 
 Task definitions are also published as a Tekton OCI bundle (`<tag>-bundle`) for the `bundles` resolver. See [Tekton Bundle](docs/tekton.md#tekton-bundle).
 
 ### Tekton Tasks
 
-Each CLI subcommand has a corresponding Tekton Task under `tekton/tasks/`. Ecosystem-specific subcommands and modules live in the `slan_cuan/java/` and `slan_cuan/python/` packages (new ecosystems get their own package beside them); shared core code stays out of ecosystem packages. Ecosystem-specific task manifests live under `tekton/tasks/<ecosystem>/`.
-The naming convention is `slan-cuan-<subcommand>`.
+Each pipeline-facing CLI subcommand has a corresponding Task under `tekton/tasks/`, named `slan-cuan-<subcommand>` (ecosystem-specific manifests under `tekton/tasks/<ecosystem>/`). See [Tekton integration](docs/tekton.md) for the full list and environment variable mapping, and `tekton/tasks/` for the authoritative set.
 
-| Subcommand | Tekton Task | Task YAML |
-|------------|-------------|-----------|
-| `extract` | `slan-cuan-extract` | `tekton/tasks/slan-cuan-extract.yaml` |
-| `python extract-filter` | `slan-cuan-extract-filter` | `tekton/tasks/python/slan-cuan-extract-filter.yaml` |
-| `python publish` | `slan-cuan-python-publish` | `tekton/tasks/python/slan-cuan-python-publish.yaml` |
-| `sign` | `slan-cuan-sign` | `tekton/tasks/slan-cuan-sign.yaml` |
-| `register` | `slan-cuan-register` | `tekton/tasks/slan-cuan-register.yaml` |
-| `publish` | `slan-cuan-publish` | `tekton/tasks/slan-cuan-publish.yaml` |
-| `generate-security-metadata` | `slan-cuan-generate-security-metadata` | `tekton/tasks/slan-cuan-generate-security-metadata.yaml` |
-| `generate-security-metadata-from-snapshot` | `slan-cuan-generate-security-metadata-from-snapshot` | `tekton/tasks/slan-cuan-generate-security-metadata-from-snapshot.yaml` |
+| Subcommand | Tekton Task |
+|------------|-------------|
+| `extract` | `slan-cuan-extract` |
+| `inject-sboms` | `slan-cuan-inject-sboms` |
+| `sign` | `slan-cuan-sign` |
+| `register` | `slan-cuan-register` |
+| `publish` | `slan-cuan-publish` |
+| `generate-security-metadata` | `slan-cuan-generate-security-metadata` |
+| `generate-security-metadata-from-snapshot` | `slan-cuan-generate-security-metadata-from-snapshot` |
+| `python extract-filter` | `slan-cuan-extract-filter` |
+| `python publish` | `slan-cuan-python-publish` |
+| `javascript extract` | `slan-cuan-javascript-extract` |
+| `javascript upload` | `slan-cuan-javascript-upload` |
+| `javascript closure update` | `slan-cuan-javascript-closure-update` |
 
 **Invariant:** When adding or modifying a CLI subcommand, the corresponding
 Tekton Task MUST be updated (and vice versa). The Task's `run` step
 environment variables must match the subcommand's Click options and their
-`envvar=` declarations. See [Tekton integration](docs/tekton.md) for the
-full environment variable mapping.
+`envvar=` declarations. `tests/integrity/` enforces this; run it after any CLI or Task change.
 
 ## Domain Context
 
 ### Upstream Systems
 
-- **PNC (Project Newcastle)** -- IBM's enterprise Java build system. Produces the artifacts that `slan-cuan` releases. Generates CycloneDX SBOMs and SLSA provenance via its PiG component.
+- **PNC (Project Newcastle)** -- IBM's enterprise Java build system. Produces the Java artifacts that `slan-cuan` releases. Generates CycloneDX SBOMs and SLSA provenance via its PiG component.
 - **balor-cuan** -- Experimental hermetic archival within Lightwell. Uses a Python Click CLI (`cuan`) with `onboard` and `refire` subcommands.
+- **Konflux snapshots / component images** -- Source of Python and JavaScript artifacts and Tekton Chains provenance.
 - **Hermeto** (formerly Cachi2) -- Red Hat's dependency pre-fetch tool for hermetic builds.
 
 ### Downstream Systems
 
 - **Trustify (TPA)** -- SBOM ingestion and continuous CVE cross-referencing service.
-- **Pulp** -- Repository management for artifact distribution (S3 + CDN).
+- **Pulp** -- Repository management for artifact distribution (S3 + CDN); Maven, Python, npm, and file repositories are used.
 - **Enterprise Contract (Conforma)** -- Policy-as-code gate evaluated before release.
 
 ### Konflux Integration
