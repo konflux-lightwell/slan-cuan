@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -27,6 +28,20 @@ def _ctx(**overrides: object) -> GlobalContext:
     }
     base.update(overrides)  # type: ignore[arg-type]
     return GlobalContext(**base)  # type: ignore[arg-type]
+
+
+_ATTESTATION = {
+    "version": 1,
+    "verification_material": None,
+    "envelope": {"statement": "c3RtdA==", "signature": "c2ln"},
+}
+
+
+def _attest(dist: Path) -> None:
+    """Write the PEP 740 sidecar rh-sign-python-wheels produces."""
+    dist.with_name(dist.name + ".attestation").write_text(
+        json.dumps(_ATTESTATION)
+    )
 
 
 class FakePythonClient:
@@ -166,6 +181,7 @@ def test_happy_path_single_artifact(
     files_dir.mkdir()
     whl = files_dir / "pkg-1.0-py3-none-any.whl"
     whl.write_text("wheel-bytes")
+    _attest(whl)
     mock_up.side_effect = fake_pulp.stage
     mock_mod.side_effect = fake_pulp.associate
     runner = CliRunner()
@@ -309,6 +325,7 @@ def test_503_fails_and_no_modify(
     files_dir = tmp_path / "files"
     files_dir.mkdir()
     (files_dir / "pkg-1.0-py3-none-any.whl").write_text("x")
+    _attest(files_dir / "pkg-1.0-py3-none-any.whl")
     build = PythonBuildOutput.from_files_dir(files_dir)
     config = PulpConfig(
         base_url="https://pulp.example.com",
@@ -415,11 +432,15 @@ def _publish(
     )
 
 
-def _one_wheel(tmp_path: Path, data: bytes = b"new build") -> Path:
+def _one_wheel(
+    tmp_path: Path, data: bytes = b"new build", *, attested: bool = True
+) -> Path:
     """Create a files dir holding one wheel with the given bytes."""
     files_dir = tmp_path / "files"
     files_dir.mkdir()
     (files_dir / _WHL).write_bytes(data)
+    if attested:
+        _attest(files_dir / _WHL)
     return files_dir
 
 
@@ -509,6 +530,7 @@ def test_only_new_files_are_uploaded_alongside_identical_ones(
     mock_mod.side_effect = fake_pulp.associate
     files_dir = _one_wheel(tmp_path, b"same")
     (files_dir / "other-2.0-py3-none-any.whl").write_bytes(b"fresh")
+    _attest(files_dir / "other-2.0-py3-none-any.whl")
     result = _publish(files_dir)
     assert result.exit_code == 0, result.output
     assert mock_up.call_count == 1
@@ -584,3 +606,143 @@ def test_dry_run_reports_the_mismatch_policy(tmp_path: Path) -> None:
     )
     assert "publish fails when sha256 differs" in default.output
     assert "replaced when sha256 differs" in replace.output
+
+
+@patch("slan_cuan.pulp.cli.modify_python_repository")
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_attestation_is_passed_as_a_one_item_json_list(
+    mock_up: Mock, mock_mod: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """The sidecar object is wrapped in a list for --attestations."""
+    mock_up.side_effect = fake_pulp.stage
+    mock_mod.side_effect = fake_pulp.associate
+    result = _publish(_one_wheel(tmp_path))
+    assert result.exit_code == 0, result.output
+    sent = mock_up.call_args.kwargs["attestations"]
+    assert json.loads(sent) == [_ATTESTATION]
+    assert "\n" not in sent
+
+
+@patch("slan_cuan.pulp.cli.modify_python_repository")
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_missing_wheel_attestation_fails_before_any_upload(
+    mock_up: Mock, mock_mod: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """An unsigned wheel stops the publish; even attested ones wait."""
+    files_dir = _one_wheel(tmp_path, attested=False)
+    (files_dir / "other-2.0-py3-none-any.whl").write_bytes(b"fresh")
+    _attest(files_dir / "other-2.0-py3-none-any.whl")
+    result = _publish(files_dir)
+    assert result.exit_code != 0
+    assert "no .attestation sidecar" in result.output
+    assert _WHL in result.output
+    assert "other-2.0" not in result.output
+    assert "Nothing was uploaded" in result.output
+    mock_up.assert_not_called()
+    mock_mod.assert_not_called()
+
+
+@patch("slan_cuan.pulp.cli.modify_python_repository")
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_allow_missing_attestations_publishes_without_them(
+    mock_up: Mock, mock_mod: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """The opt-out uploads the wheel with no attestation and warns."""
+    mock_up.side_effect = fake_pulp.stage
+    mock_mod.side_effect = fake_pulp.associate
+    result = _publish(
+        _one_wheel(tmp_path, attested=False), "--allow-missing-attestations"
+    )
+    assert result.exit_code == 0, result.output
+    assert "publishing without attestations" in result.output
+    assert mock_up.call_args.kwargs["attestations"] is None
+
+
+@patch("slan_cuan.pulp.cli.modify_python_repository")
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_allow_missing_attestations_from_env(
+    mock_up: Mock, mock_mod: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """The opt-out is SLAN_CUAN_PYTHON_PUBLISH_ALLOW_MISSING_ATTESTATIONS."""
+    mock_up.side_effect = fake_pulp.stage
+    mock_mod.side_effect = fake_pulp.associate
+    result = _publish(
+        _one_wheel(tmp_path, attested=False),
+        env={"SLAN_CUAN_PYTHON_PUBLISH_ALLOW_MISSING_ATTESTATIONS": "true"},
+    )
+    assert result.exit_code == 0, result.output
+
+
+@patch("slan_cuan.pulp.cli.modify_python_repository")
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_sdist_without_attestation_is_fine(
+    mock_up: Mock, mock_mod: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """Only wheels are signed, so an unattested sdist is not an error."""
+    mock_up.side_effect = fake_pulp.stage
+    mock_mod.side_effect = fake_pulp.associate
+    files_dir = tmp_path / "files"
+    files_dir.mkdir()
+    (files_dir / "pkg-1.0.tar.gz").write_bytes(b"sdist")
+    result = _publish(files_dir)
+    assert result.exit_code == 0, result.output
+    assert mock_up.call_args.kwargs["attestations"] is None
+
+
+@patch("slan_cuan.pulp.cli.modify_python_repository")
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_identical_wheel_without_attestation_is_not_an_error(
+    mock_up: Mock, mock_mod: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """A skipped wheel is not uploaded, so it needs no attestation."""
+    fake_pulp.units[_WHL] = [("/content/old/", _sha(b"new build"))]
+    result = _publish(_one_wheel(tmp_path, attested=False))
+    assert result.exit_code == 0, result.output
+    mock_up.assert_not_called()
+
+
+@patch("slan_cuan.pulp.cli.modify_python_repository")
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_replaced_wheel_is_uploaded_with_its_new_attestation(
+    mock_up: Mock, mock_mod: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """Replacing content sends the new bytes' attestation."""
+    fake_pulp.units[_WHL] = [("/content/old/", _sha(b"stale build"))]
+    mock_up.side_effect = fake_pulp.stage
+    result = _publish(_one_wheel(tmp_path), "--allow-content-replace")
+    assert result.exit_code == 0, result.output
+    assert json.loads(mock_up.call_args.kwargs["attestations"]) == [_ATTESTATION]
+
+
+@pytest.mark.parametrize("body", ["not json", "[1]", '"x"'])
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_malformed_attestation_fails(
+    mock_up: Mock, body: str, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """A sidecar that is not a JSON object is rejected up front."""
+    files_dir = _one_wheel(tmp_path, attested=False)
+    (files_dir / f"{_WHL}.attestation").write_text(body)
+    result = _publish(files_dir)
+    assert result.exit_code != 0
+    assert f"{_WHL}.attestation" in result.output
+    mock_up.assert_not_called()
+
+
+def test_attestation_sidecar_is_not_a_content_unit(tmp_path: Path) -> None:
+    """The .attestation file rides along; it is never its own artifact."""
+    build = PythonBuildOutput.from_files_dir(_one_wheel(tmp_path))
+    assert [a.filename for a in build.artifacts] == [_WHL]
+
+
+def test_dry_run_reports_attestation_status(tmp_path: Path) -> None:
+    """Dry-run marks attested wheels and states the missing policy."""
+    files_dir = _one_wheel(tmp_path)
+    (files_dir / "bare-1.0-py3-none-any.whl").write_bytes(b"x")
+    result = CliRunner().invoke(
+        publish,
+        [*_BASE_ARGS, "--files-dir", str(files_dir)],
+        obj=_ctx(dry_run=True),
+    )
+    assert f"{_WHL} (attested)" in result.output
+    assert "bare-1.0-py3-none-any.whl (no attestation)" in result.output
+    assert "Wheels without an attestation: publish fails" in result.output

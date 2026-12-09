@@ -430,6 +430,30 @@ After association the repository is re-read, and the publish fails unless
 exactly one unit per filename exists with the local sha256. Two local files
 with the same basename but different content are rejected up front.
 
+## Python Publish: Attestations
+
+`rh-sign-python-wheels` writes a PEP 740 attestation next to each wheel as
+`<wheel>.attestation`, a single JSON object. `slan-cuan python publish` reads
+it, wraps it as a one-item JSON list, and passes it to
+`hosted-pulp python content upload --attestations` when that wheel is
+uploaded. The sidecar itself is never uploaded as a content unit.
+
+- A wheel to be uploaded with **no sidecar** fails the publish before any
+  upload. `--allow-missing-attestations`
+  (`SLAN_CUAN_PYTHON_PUBLISH_ALLOW_MISSING_ATTESTATIONS`) publishes it
+  anyway with a warning; use it only for landing repositories.
+- A sidecar that is not a JSON object fails the publish.
+- Sdists are not signed, so an sdist without a sidecar is fine.
+- A file skipped as identical to existing content is not re-uploaded, so
+  nothing is attached to it: it keeps whatever provenance it already has,
+  and a skipped wheel needs no sidecar.
+- A replaced file (`--allow-content-replace`) is uploaded with the new
+  bytes' attestation.
+
+Not yet verified against a real Pulp: how an attestation on an orphan upload
+is stored, and what a repeated upload with an attestation does. The publish
+does not yet check that provenance exists after association.
+
 ## Tekton Task
 
 The corresponding Tekton Task is `slan-cuan-publish`, defined at `tekton/tasks/slan-cuan-publish.yaml`.
