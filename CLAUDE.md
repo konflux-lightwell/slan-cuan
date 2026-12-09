@@ -35,7 +35,7 @@ Shared core and per-ecosystem packages live side by side; ecosystem-specific cod
 - `slan_cuan/trustify/` -- Trustify (TPA) client
 - `tekton/tasks/` -- Task manifests (Java and ecosystem-agnostic at top level; `python/`, `javascript/` per ecosystem)
 - `tekton/tasks/npm/` + `scripts/npm/` -- older shell-script-based npm tasks, not backed by CLI subcommands
-- `tests/` and `slan_cuan/**/*_test.py` -- unit tests live beside modules (`*_test.py`); `tests/integrity/` holds CLI<->Tekton contract tests, driven off the real Task YAMLs and a vendored `release-service-catalog` pipeline fixture (`vendor/release-service-utils` is a git submodule)
+- `tests/` -- unit tests (`*_test.py`) mirroring the package layout (`tests/java/`, `tests/python/`, `tests/javascript/`, `tests/pulp/`, ...); `tests/integrity/` holds CLI<->Tekton contract tests, driven off the real Task YAMLs and a vendored `release-service-catalog` pipeline fixture (`vendor/release-service-utils` is a git submodule)
 
 ### CLI Structure
 
