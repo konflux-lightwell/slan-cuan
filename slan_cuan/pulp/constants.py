@@ -1,5 +1,21 @@
 """Pulp REST API constants."""
 
+# Content collision policies (what to do when published content
+# differs from this build under the same natural key). Defines the
+# shared vocabulary adopted by Java publish and intended for other
+# ecosystem publish paths once migrated, so CLI flags, env vars, and
+# Tekton params align; set per environment via the release plan
+# admission (e.g. 'replace' on stage landing repositories, 'error' in
+# production).
+COLLISION_POLICY_ERROR: str = "error"
+COLLISION_POLICY_REPLACE: str = "replace"
+COLLISION_POLICY_SKIP: str = "skip"
+COLLISION_POLICIES: tuple[str, ...] = (
+    COLLISION_POLICY_ERROR,
+    COLLISION_POLICY_REPLACE,
+    COLLISION_POLICY_SKIP,
+)
+
 # Authentication types
 AUTH_TYPE_TBR: str = "tbr"
 AUTH_TYPE_CERT: str = "cert"
@@ -24,12 +40,12 @@ METADATA_API_PATH_TEMPLATE: str = (
 REPO_API_PATH_TEMPLATE: str = (
     "/api/pulp/{domain}/api/v3/repositories/maven/maven/"
 )
-
-# Repository sub-resource URL templates (plugin-agnostic)
-REPOSITORY_VERSIONS_API_PATH_TEMPLATE: str = "{repository_href}versions/"
 MAVEN_DISTRIBUTION_API_PATH_TEMPLATE: str = (
     "/api/pulp/{domain}/api/v3/distributions/maven/maven/"
 )
+
+# Repository sub-resource URL templates (plugin-agnostic)
+REPOSITORY_VERSIONS_API_PATH_TEMPLATE: str = "{repository_href}versions/"
 
 # Domain-wide listing of repository versions (all repositories in the
 # Pulp domain), filterable by content unit href
