@@ -371,6 +371,10 @@ def upload_python_content(
 
         effective_sha256 = compute_checksum(file_path, "sha256")
 
+    # Orphan upload: never pass ``--repository``. ``hosted-pulp python
+    # content upload --overwrite`` defaults to true and silently replaces
+    # same-key content in that repository, which would bypass the sha256
+    # comparison in ``python publish`` (LWLP-6439).
     args: list[str] = [
         "python",
         "content",
