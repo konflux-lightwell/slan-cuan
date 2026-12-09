@@ -1,12 +1,12 @@
 # CLI Reference
 
-The `slan-cuan` command is the entry point for all pipeline stages. Each subcommand maps 1:1 to a pipeline stage and a Tekton Task.
+The `slan-cuan` command is the entry point for all pipeline stages across ecosystems (Java, Python, JavaScript). Each pipeline subcommand maps 1:1 to a pipeline stage and a Tekton Task.
 
 ## Architecture
 
-Each subcommand lives in its own Python module under `slan_cuan/`. The module name matches the subcommand name. Registration happens in `cli.py` via `main.add_command()`.
+Each subcommand lives in its own Python module. Ecosystem-agnostic commands live in `slan_cuan/tasks/`; ecosystem-specific commands live in their ecosystem package (`slan_cuan/java/`, `slan_cuan/python/`, `slan_cuan/javascript/`). Registration happens in `cli.py` via `main.add_command()`. Python and JavaScript commands are registered as command groups (`python_cli`, `javascript_cli`), which register their own subcommands; `javascript closure` is a nested group.
 
-This ensures each stage is independently testable and maintains a 1:1 correspondence between Python modules and Tekton Tasks.
+This keeps each stage independently testable and maintains a 1:1 correspondence between pipeline-facing Python commands and Tekton Tasks.
 
 See [Adding a New Subcommand](../CONTRIBUTING.md#adding-a-new-subcommand) for the developer workflow.
 
@@ -31,6 +31,7 @@ The CLI uses Click's `auto_envvar_prefix` with prefix `SLAN_CUAN`. Every flag ma
 
 - Global flags: `SLAN_CUAN_<FLAG>`
 - Subcommand flags: `SLAN_CUAN_<SUBCOMMAND>_<FLAG>`
+- Grouped subcommand flags include every group name: `SLAN_CUAN_PYTHON_PUBLISH_<FLAG>`, `SLAN_CUAN_JAVASCRIPT_CLOSURE_UPDATE_<FLAG>`
 
 Hyphens in flag names become underscores. CLI flags always override environment variables when both are set.
 
@@ -47,21 +48,33 @@ Subcommand-specific variables are documented in each subcommand's reference page
 
 ## Subcommands
 
-| Subcommand | Stage | Description |
-|------------|-------|-------------|
-| [extract](extract.md) | Extract | Pull artifacts from PNC container images |
-| [publish](publish.md) | Publish | Upload Maven artifacts to Pulp |
-| [sign](sign.md) | Sign | Cryptographically sign Maven artifacts on RADAS |
-| [register](register.md) | Register | Upload SBOMs to Trustify for vulnerability cross-referencing |
+### Top-level subcommands (Java and ecosystem-agnostic)
 
-Ecosystem-specific commands are grouped under their own namespace instead of the top-level table above, e.g. `slan-cuan javascript <command>`.
+| Subcommand | Stage | Tekton Task | Description |
+|------------|-------|-------------|-------------|
+| [extract](extract.md) | Extract | `slan-cuan-extract` | Pull artifacts from PNC container images |
+| `inject-sboms` | Prepare | `slan-cuan-inject-sboms` | Inject enriched CycloneDX SBOMs into the build output before signing |
+| [sign](sign.md) | Sign | `slan-cuan-sign` | Cryptographically sign Maven artifacts on RADAS |
+| [register](register.md) | Register | `slan-cuan-register` | Upload SBOMs to Trustify for vulnerability cross-referencing |
+| [publish](publish.md) | Publish | `slan-cuan-publish` | Upload Maven artifacts to Pulp |
+| `generate-security-metadata` | Prepare | `slan-cuan-generate-security-metadata` | Generate OSV/VEX security metadata for a PNC container image |
+| `generate-security-metadata-from-snapshot` | Prepare | `slan-cuan-generate-security-metadata-from-snapshot` | Generate OSV security metadata for every component image in a snapshot |
+
+Ecosystem-specific commands are grouped under their own namespace, e.g. `slan-cuan python <command>` or `slan-cuan javascript <command>`.
+
+### `python` subcommands
+
+| Subcommand | Tekton Task | Description |
+|------------|-------------|-------------|
+| `python extract-filter` | `slan-cuan-extract-filter` | Extract a release payload from the component image and filter it against build-index purls |
+| `python publish` | `slan-cuan-python-publish` | Upload the Python release payload to Pulp via the `hosted-pulp` CLI (see [Tekton env mapping](tekton.md#python-publish)) |
 
 ### `javascript` subcommands
 
 | Subcommand | Tekton Task | Description |
 |------------|-------------|-------------|
 | `javascript extract` | `slan-cuan-javascript-extract` | Extract npm packages from the snapshot's component images |
-| `javascript upload` | Yes | Upload npm package tarballs to a Pulp npm repository |
+| `javascript upload` | `slan-cuan-javascript-upload` | Upload npm package tarballs to a Pulp npm repository |
 | `javascript closure update` | `slan-cuan-javascript-closure-update` | Apply a release sidecar: update compliance doc, index, and waiters |
 | `javascript closure seed` | No (ops-only) | Bootstrap compliance OCI documents for catalog packages missing one |
 | `javascript closure rebalance` | No (ops-only) | Rebuild the closure index, and optionally re-derive gap lists |
