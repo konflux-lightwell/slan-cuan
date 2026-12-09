@@ -15,9 +15,16 @@ local bytes, so a green publish never leaves stale content staged.
 
 Discovery uses ``slan_cuan.python.pypi.is_distribution_filename`` so
 sidecars (``.asc``, ``.sha256`` etc.) are never separate content units.
-``chains-provenance/`` and ``PULP_MANIFEST`` are skipped. Attestations
-(PEP 740) are deferred — ``--attestations`` wiring is allowed but empty
-today.
+``chains-provenance/`` and ``PULP_MANIFEST`` are skipped.
+
+PEP 740 attestations: ``rh-sign-python-wheels`` writes a
+``<wheel>.attestation`` JSON object next to each wheel. Each one is read,
+wrapped as a one-item JSON list (the format ``hosted-pulp python content
+upload --attestations`` takes) and attached when the wheel is uploaded. A
+wheel without an attestation fails the publish before any upload unless
+``--allow-missing-attestations`` is set. Sdists are not signed, so theirs is
+optional. An attestation is only sent with an upload: a file skipped as
+identical to existing content keeps whatever provenance it already has.
 """
 
 from __future__ import annotations
@@ -42,6 +49,7 @@ from slan_cuan.utils import safe_json_load, write_tekton_result
 from slan_cuan.utils.checksum import compute_checksum
 
 DEFAULT_UPLOAD_WORKERS = 4
+ATTESTATION_SUFFIX = ".attestation"
 
 
 @dataclass(frozen=True)
@@ -52,6 +60,8 @@ class PythonArtifact:
     file_path: Path
     sha256: str
     is_distribution: bool
+    # Compact JSON list holding the wheel's PEP 740 attestation, if any.
+    attestations: str | None = None
 
     @property
     def filename(self) -> str:
@@ -106,9 +116,37 @@ class PythonBuildOutput:
                     file_path=p,
                     sha256=sha256,
                     is_distribution=True,
+                    attestations=_load_attestations(p),
                 )
             )
         return cls(files_dir=files_dir, artifacts=tuple(artifacts))
+
+
+def _load_attestations(dist_path: Path) -> str | None:
+    """Return the ``<file>.attestation`` sidecar as a compact JSON list.
+
+    ``rh-sign-python-wheels`` writes one PEP 740 attestation object per
+    wheel; ``hosted-pulp ... --attestations`` takes a JSON list of them.
+
+    Raises:
+        click.ClickException: The sidecar is not a JSON object.
+
+    """
+    sidecar = dist_path.with_name(dist_path.name + ATTESTATION_SUFFIX)
+    if not sidecar.is_file():
+        return None
+    try:
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise click.ClickException(
+            f"Cannot read attestation {sidecar.name}: {e}"
+        ) from e
+    if not isinstance(data, dict):
+        raise click.ClickException(
+            f"Attestation {sidecar.name} must be a JSON object "
+            f"(PEP 740 attestation), got {type(data).__name__}"
+        )
+    return json.dumps([data], separators=(",", ":"))
 
 
 def _pulp_labels_from_snapshot(
@@ -150,6 +188,7 @@ def _print_dry_run(
     upload_workers: int,
     pulp_labels: dict[str, str],
     allow_content_replace: bool = False,
+    allow_missing_attestations: bool = False,
 ) -> None:
     """Echo what a dry-run would do."""
     click.echo(f"Distribution: {pulp_python_repository}")
@@ -159,7 +198,16 @@ def _print_dry_run(
     click.echo(f"Artifacts: {len(artifacts)}")
     click.echo(f"Upload workers: {upload_workers}")
     for a in artifacts:
-        click.echo(f"  {a.relative_path}")
+        marker = "attested" if a.attestations else "no attestation"
+        click.echo(f"  {a.relative_path} ({marker})")
+    click.echo(
+        "Wheels without an attestation: "
+        + (
+            "published anyway (--allow-missing-attestations)"
+            if allow_missing_attestations
+            else "publish fails"
+        )
+    )
     click.echo(
         "Existing filenames: skipped when sha256 matches; "
         + (
@@ -178,6 +226,7 @@ def _print_dry_run(
                 f"  hosted-pulp --dry-run python content upload"
                 f" --file {a.file_path} --sha256 {a.sha256}"
                 f" --pulp-labels '{json.dumps(pulp_labels)}'"
+                + (" --attestations <json>" if a.attestations else "")
             )
         hrefs = ", ".join(
             f"/pulp/api/v3/content/python/packages/{a.relative_path}/"
@@ -274,6 +323,36 @@ def _plan_against_repository(
     )
 
 
+def _require_attestations(
+    artifacts: tuple[PythonArtifact, ...], *, allow_missing: bool
+) -> None:
+    """Fail if a wheel about to be uploaded has no PEP 740 attestation.
+
+    Raises:
+        click.ClickException: A wheel has no ``.attestation`` sidecar and
+            ``allow_missing`` is not set.
+
+    """
+    missing = [
+        a.relative_path
+        for a in artifacts
+        if a.attestations is None and a.filename.lower().endswith(".whl")
+    ]
+    if not missing:
+        return
+    message = (
+        f"{len(missing)} wheel(s) have no {ATTESTATION_SUFFIX} sidecar: "
+        f"{', '.join(missing)}"
+    )
+    if not allow_missing:
+        raise click.ClickException(
+            f"{message}. Run rh-sign-python-wheels first, or set "
+            "--allow-missing-attestations (landing repositories only). "
+            "Nothing was uploaded."
+        )
+    click.echo(f"Warning: {message}; publishing without attestations")
+
+
 def _verify_published(
     client: PulpPythonClient,
     pulp_python_repository: str,
@@ -305,12 +384,15 @@ def _upload_to_pulp_via_cli(
     upload_workers: int,
     allow_empty: bool = False,
     allow_content_replace: bool = False,
+    allow_missing_attestations: bool = False,
 ) -> tuple[PublishResult, int, int]:
     """Upload orphans and associate via ``hosted-pulp`` CLI.
 
     Existing repository content is checked first: identical filenames are
     skipped, different content fails (or is replaced with
     ``allow_content_replace``), and the result is verified afterwards.
+    Wheels about to be uploaded must carry an attestation unless
+    ``allow_missing_attestations``.
     """
     uploaded = 0
     skipped = 0
@@ -351,6 +433,9 @@ def _upload_to_pulp_via_cli(
             repo,
             uploadable,
             allow_content_replace=allow_content_replace,
+        )
+        _require_attestations(
+            plan.to_upload, allow_missing=allow_missing_attestations
         )
         return _publish_planned(
             ctx,
@@ -413,6 +498,7 @@ def _publish_planned(
             config,
             sha256=artifact.sha256,
             pulp_labels=pulp_labels,
+            attestations=artifact.attestations,
             verbose=ctx.verbose,
         )
         if ctx.verbose:
@@ -606,6 +692,17 @@ def _publish_planned(
         "staging/landing repositories. Default: fail, uploading nothing."
     ),
 )
+@click.option(
+    "--allow-missing-attestations",
+    is_flag=True,
+    default=False,
+    envvar="SLAN_CUAN_PYTHON_PUBLISH_ALLOW_MISSING_ATTESTATIONS",
+    help=(
+        "Publish wheels that have no <wheel>.attestation sidecar (PEP 740) "
+        "instead of failing. Use only for landing repositories. Default: "
+        "fail, uploading nothing."
+    ),
+)
 @click.pass_obj
 def publish(
     ctx: GlobalContext,
@@ -624,6 +721,7 @@ def publish(
     pulp_task_timeout: float,
     allow_empty: bool,
     allow_content_replace: bool,
+    allow_missing_attestations: bool,
 ) -> None:
     """Publish Python distributions to Pulp via hosted-pulp CLI."""
     if ctx.verbose:
@@ -677,6 +775,7 @@ def publish(
             upload_workers=upload_workers,
             pulp_labels=pulp_labels,
             allow_content_replace=allow_content_replace,
+            allow_missing_attestations=allow_missing_attestations,
         )
         return
 
@@ -690,6 +789,7 @@ def publish(
         upload_workers,
         allow_empty=allow_empty,
         allow_content_replace=allow_content_replace,
+        allow_missing_attestations=allow_missing_attestations,
     )
 
     # Persist result
