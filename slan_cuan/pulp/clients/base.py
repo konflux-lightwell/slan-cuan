@@ -17,6 +17,7 @@ from slan_cuan.pulp.constants import (
     AUTH_TYPE_TBR,
     AUTH_TYPES,
     DEFAULT_TIMEOUT_SECONDS,
+    REPOSITORY_VERSIONS_API_PATH_TEMPLATE,
     TASK_CANCEL_TIMEOUT_SECONDS,
 )
 from slan_cuan.pulp.exceptions import PulpError
@@ -751,6 +752,119 @@ class PulpClientBase:
         """
         for key, value in labels.items():
             self.set_label(href, key, value)
+
+    def get_artifact_sha256(self, artifact_href: str) -> str:
+        """Fetch the sha256 digest of an artifact.
+
+        Args:
+            artifact_href: The pulp_href of the artifact.
+
+        Returns:
+            The artifact's sha256 hex digest.
+
+        Raises:
+            PulpError: If the GET request fails, the response isn't a
+                JSON object, or its ``sha256`` field is missing, null,
+                empty, or not a string. Raising (rather than returning a
+                sentinel) keeps a malformed response from being mistaken
+                for a digest mismatch, which would trigger the
+                destructive replace path.
+
+        """
+        response = self._request(
+            "GET",
+            artifact_href,
+            "Artifact lookup",
+            headers=self._config.custom_headers or None,
+        )
+        response_data = parse_json_dict(response, "Artifact", PulpError)
+        sha256 = response_data.get("sha256")
+        if not isinstance(sha256, str) or not sha256:
+            raise PulpError(
+                f"Artifact response for {artifact_href} has no usable "
+                f"sha256 (got {sha256!r})",
+                status_code=response.status_code,
+                response_body=response.text,
+            )
+        return sha256
+
+    def get_resource(self, resource_href: str) -> dict[str, object]:
+        """Fetch the full detail record for any Pulp resource by href.
+
+        Used for content units, repositories, artifacts, etc., and as a
+        fallback when a content list response omits fields (e.g.
+        ``artifact``) that the detail endpoint returns. Named
+        ``get_resource`` (not ``get_content``) because
+        ``PulpFileClient.get_content`` already uses that name with a
+        different (repository, relative_path) signature.
+
+        Args:
+            resource_href: The pulp_href of the resource.
+
+        Returns:
+            The full parsed JSON body of the detail response.
+
+        Raises:
+            PulpError: If the GET request fails (including 404 when the
+                resource no longer exists) or the response isn't a JSON
+                object.
+
+        """
+        response = self._request(
+            "GET",
+            resource_href,
+            "Resource lookup",
+            headers=self._config.custom_headers or None,
+        )
+        return parse_json_dict(response, "Resource", PulpError)
+
+    def destroy_repository_version(self, version_href: str) -> None:
+        """Delete a repository version, polling the task if one is returned.
+
+        Args:
+            version_href: The pulp_href of the repository version to
+                delete.
+
+        Raises:
+            PulpError: If the delete request fails or task polling fails.
+
+        """
+        response = self._request(
+            "DELETE",
+            version_href,
+            "Repository version delete",
+            headers=self._config.custom_headers or None,
+        )
+
+        try:
+            response_data = response.json()
+        except ValueError:
+            response_data = None
+
+        if isinstance(response_data, dict) and "task" in response_data:
+            self.poll_task(str(response_data["task"]))
+
+    def list_repository_versions_holding(
+        self, repository_href: str, content_href: str
+    ) -> list[str]:
+        """List repository version hrefs that still hold a content unit.
+
+        Args:
+            repository_href: The pulp_href of the repository.
+            content_href: The pulp_href of the content unit to search for.
+
+        Returns:
+            List of repository version pulp_href values, across all pages.
+
+        Raises:
+            PulpError: If any page request fails.
+
+        """
+        versions_url = REPOSITORY_VERSIONS_API_PATH_TEMPLATE.format(
+            repository_href=repository_href
+        )
+        rows = self.list_content(versions_url, content=content_href)
+        return [str(row["pulp_href"]) for row in rows]
 
     def list_content(
         self, list_url: str, **filters: str

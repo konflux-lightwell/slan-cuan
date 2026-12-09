@@ -15,12 +15,18 @@ TASK_CANCEL_TIMEOUT_SECONDS: float = 15.0
 CONTENT_API_PATH_TEMPLATE: str = (
     "/api/pulp/{domain}/api/v3/content/maven/artifact/upload/"
 )
+MAVEN_ARTIFACT_LIST_API_PATH_TEMPLATE: str = (
+    "/api/pulp/{domain}/api/v3/content/maven/artifact/"
+)
 METADATA_API_PATH_TEMPLATE: str = (
     "/api/pulp/{domain}/api/v3/content/maven/metadata/upload/"
 )
 REPO_API_PATH_TEMPLATE: str = (
     "/api/pulp/{domain}/api/v3/repositories/maven/maven/"
 )
+
+# Repository sub-resource URL templates (plugin-agnostic)
+REPOSITORY_VERSIONS_API_PATH_TEMPLATE: str = "{repository_href}versions/"
 MAVEN_DISTRIBUTION_API_PATH_TEMPLATE: str = (
     "/api/pulp/{domain}/api/v3/distributions/maven/maven/"
 )
@@ -43,7 +49,6 @@ NPM_REPO_API_PATH_TEMPLATE: str = (
 NPM_CONTENT_API_PATH_TEMPLATE: str = (
     "/api/pulp/{domain}/api/v3/content/npm/packages/"
 )
-NPM_VERSIONS_API_PATH_TEMPLATE: str = "{repository_href}versions/"
 
 # Pulp Python plugin API URL path templates
 PYTHON_REPO_API_PATH_TEMPLATE: str = (
