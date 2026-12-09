@@ -31,6 +31,12 @@ MAVEN_DISTRIBUTION_API_PATH_TEMPLATE: str = (
     "/api/pulp/{domain}/api/v3/distributions/maven/maven/"
 )
 
+# Domain-wide listing of repository versions (all repositories in the
+# Pulp domain), filterable by content unit href
+DOMAIN_REPOSITORY_VERSIONS_API_PATH_TEMPLATE: str = (
+    "/api/pulp/{domain}/api/v3/repository_versions/"
+)
+
 # Pulp File plugin API URL path templates
 FILE_CONTENT_API_PATH_TEMPLATE: str = (
     "/api/pulp/{domain}/api/v3/content/file/files/"
