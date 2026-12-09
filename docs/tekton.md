@@ -4,15 +4,26 @@ Each CLI subcommand has a corresponding Tekton Task under `tekton/tasks/`. The T
 
 ## Task Naming Convention
 
-Tasks follow the pattern `slan-cuan-<subcommand>`:
+Tasks follow the pattern `slan-cuan-<subcommand>` (ecosystem commands drop the group prefix where the name is already unambiguous, e.g. `slan-cuan-extract-filter` for `python extract-filter`). Java and ecosystem-agnostic Tasks live at the top level of `tekton/tasks/`; Python and JavaScript Tasks live under `tekton/tasks/python/` and `tekton/tasks/javascript/`.
 
 | Subcommand | Tekton Task | Task YAML |
 |------------|-------------|-----------|
 | `extract` | `slan-cuan-extract` | `tekton/tasks/slan-cuan-extract.yaml` |
+| `inject-sboms` | `slan-cuan-inject-sboms` | `tekton/tasks/slan-cuan-inject-sboms.yaml` |
 | `sign` | `slan-cuan-sign` | `tekton/tasks/slan-cuan-sign.yaml` |
 | `register` | `slan-cuan-register` | `tekton/tasks/slan-cuan-register.yaml` |
 | `publish` | `slan-cuan-publish` | `tekton/tasks/slan-cuan-publish.yaml` |
 | `generate-security-metadata` | `slan-cuan-generate-security-metadata` | `tekton/tasks/slan-cuan-generate-security-metadata.yaml` |
+| `generate-security-metadata-from-snapshot` | `slan-cuan-generate-security-metadata-from-snapshot` | `tekton/tasks/slan-cuan-generate-security-metadata-from-snapshot.yaml` |
+| `python extract-filter` | `slan-cuan-extract-filter` | `tekton/tasks/python/slan-cuan-extract-filter.yaml` |
+| `python publish` | `slan-cuan-python-publish` | `tekton/tasks/python/slan-cuan-python-publish.yaml` |
+| `javascript extract` | `slan-cuan-javascript-extract` | `tekton/tasks/javascript/slan-cuan-javascript-extract.yaml` |
+| `javascript upload` | `slan-cuan-javascript-upload` | `tekton/tasks/javascript/slan-cuan-javascript-upload.yaml` |
+| `javascript closure update` | `slan-cuan-javascript-closure-update` | `tekton/tasks/javascript/slan-cuan-javascript-closure-update.yaml` |
+
+The `javascript closure seed`, `rebalance`, `show`, and `show-index` commands are ops-only and have no Task.
+
+`tekton/tasks/npm/` (`extract-npm-artifacts`, `upload-npm-pulp`, `upload-npm-closure`) holds older shell-script-based npm Tasks that run `scripts/npm/*` rather than a CLI subcommand. The `javascript` Tasks above are their CLI-backed counterparts.
 
 ## Task Structure
 
@@ -227,13 +238,17 @@ for when a same-filename, different-content file fails or is replaced.
 
 ## Pipeline Topology
 
-The typical pipeline topology is sequential:
+Each ecosystem composes the Tasks differently. The typical topologies are sequential:
 
 ```
-extract → sign → register → publish
+Java:        extract → generate-security-metadata → inject-sboms → sign → register → publish
+Python:      extract-filter → python publish
+JavaScript:  javascript extract → javascript upload → javascript closure update
 ```
 
-Data flows between Tasks via a shared workspace or Trusted Artifacts. Each stage consumes the output of the previous stage:
+`generate-security-metadata-from-snapshot` is the snapshot-based counterpart of `generate-security-metadata` for ecosystems whose component images come from a Konflux snapshot rather than a single PNC image.
+
+Data flows between Tasks via a shared workspace or Trusted Artifacts. For Java, each stage consumes the output of the previous stage:
 
 1. **extract** produces `extract-result.json` in the artifact directory
 2. **sign** reads the artifact directory and produces signed outputs
