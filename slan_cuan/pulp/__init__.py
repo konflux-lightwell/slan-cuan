@@ -1,5 +1,15 @@
 """Pulp REST API clients and shared types."""
 
+from slan_cuan.pulp.cli import (  # noqa: F401
+    _pulp_bin,
+    _toml_escape,
+    _write_pulp_config,
+    modify_file_repository,
+    modify_python_repository,
+    run_hosted_pulp,
+    upload_file_content,
+    upload_python_content,
+)
 from slan_cuan.pulp.clients import PulpClientBase, PulpFileClient, PulpMavenClient
 from slan_cuan.pulp.constants import (
     AUTH_TYPE_CERT,
@@ -54,6 +64,11 @@ __all__ = [
     "PulpMavenClient",
     "PulpTaskPoller",
     "REPO_API_PATH_TEMPLATE",
+    "modify_file_repository",
+    "modify_python_repository",
+    "run_hosted_pulp",
+    "upload_file_content",
+    "upload_python_content",
     "TASK_CANCEL_TIMEOUT_SECONDS",
     "TASK_POLL_TIMEOUT_SECONDS",
 ]

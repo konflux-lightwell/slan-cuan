@@ -17,10 +17,12 @@ spec:
     it against build-index purls in a single TaskRun, using
     `slan-cuan python extract-filter`. Reads the component images from
     the snapshot spec, pulls their distribution files into the payload
-    directory, fetches the Tekton Chains SLSA provenance for each image
-    (rh-sign-python-wheels consumes chains-provenance/ downstream to
-    build PEP 740 attestations), and filters the payload: out-of-scope
-    distribution files (wheels/sdists/sidecars) move to a filtered
+    directory, and checks both Tekton Chains SLSA v1 and v0.2 provenance
+    for each image, requiring one distinct verified statement while
+    allowing identical duplicates. The downstream
+    rh-sign-python-wheels task uses chains-provenance/ to build PEP 740
+    attestations. Filtering moves out-of-scope
+    distribution files (wheels/sdists/sidecars) to a filtered
     sibling directory while non-distribution content passes through
     untouched. Replaces the two-TaskRun extract-py-artifacts +
     build-index-filter chain; the populate-release-notes step is not
@@ -138,7 +140,7 @@ spec:
     - name: run
       # Re-pin to an immutable @sha256: digest once the slan-cuan release
       # containing python extract-filter ships.
-      image: quay.io/light-factory/slan-cuan:latest@sha256:7ada6db821a1a7d1aaefa04257cd4a6335de6987fd6f9c654dd4a0634ba75a53
+      image: quay.io/light-factory/slan-cuan:latest@sha256:58c24279818503869b1bed5b77a05759139e646a2f6abb32075724aa8483040e
       imagePullPolicy: Always
       args:
         - python

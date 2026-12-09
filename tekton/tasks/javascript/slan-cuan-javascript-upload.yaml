@@ -129,7 +129,9 @@ spec:
       description: >-
         K8s Secret name containing client certificate for entitlement cert
         auth (keys: tls.crt, tls.key). Only used when PULP_AUTH_TYPE=cert.
-      default: ""
+        The default is a placeholder name, not empty: the volume below is
+        optional, but Kubernetes rejects an empty secretName at pod creation.
+      default: "pulp-client-cert-unset"
     - name: PULP_CLIENT_CERT_PATH
       type: string
       description: Path to the client certificate file inside the mounted secret.
@@ -167,7 +169,10 @@ spec:
       default: files
     - name: ociArtifactExpiresAfter
       type: string
-      description: Expiration date for the trusted artifacts created
+      description: >-
+        Accepted for pipeline compatibility only; not applied. The legacy
+        upload task exported it as IMAGE_EXPIRES_AFTER but never used it, and
+        applying a short expiry to published attestations would delete them.
       default: "1d"
     - name: orasOptions
       description: oras options to pass to Trusted Artifacts calls
@@ -254,7 +259,7 @@ spec:
         - name: caCertPath
           value: /mnt/trusted-ca/$(params.caTrustConfigMapKey)
     - name: upload
-      image: quay.io/light-factory/slan-cuan:latest@sha256:7ada6db821a1a7d1aaefa04257cd4a6335de6987fd6f9c654dd4a0634ba75a53
+      image: quay.io/light-factory/slan-cuan:latest@sha256:58c24279818503869b1bed5b77a05759139e646a2f6abb32075724aa8483040e
       imagePullPolicy: Always
       args:
         - javascript
