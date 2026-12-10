@@ -4,7 +4,7 @@ The `slan-cuan` command is the entry point for all pipeline stages across ecosys
 
 ## Architecture
 
-Each subcommand lives in its own Python module. Ecosystem-agnostic commands live in `slan_cuan/tasks/`; ecosystem-specific commands live in their ecosystem package (`slan_cuan/java/`, `slan_cuan/python/`, `slan_cuan/javascript/`). Registration happens in `cli.py` via `main.add_command()`. Python and JavaScript commands are registered as command groups (`python_cli`, `javascript_cli`), which register their own subcommands; `javascript closure` is a nested group.
+Each subcommand lives in its own Python module, in `slan_cuan/tasks/` (ecosystem-agnostic) or an ecosystem package (see the [repository layout](../README.md#repository-layout)). Registration happens in `cli.py` via `main.add_command()`. Python and JavaScript commands are registered as command groups (`python_cli`, `javascript_cli`), which register their own subcommands; `javascript closure` is a nested group.
 
 This keeps each stage independently testable and maintains a 1:1 correspondence between pipeline-facing Python commands and Tekton Tasks.
 

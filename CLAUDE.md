@@ -24,18 +24,7 @@ JavaScript additionally maintains npm "Trusted Libraries" compliance records (le
 
 ### Repository Layout
 
-Shared core and per-ecosystem packages live side by side; ecosystem-specific code must not leak into the shared core.
-
-- `slan_cuan/` -- shared core: `cli.py` (entrypoint), `models.py`, `oci.py`, `snapshot.py`, `provenance.py` (Chains), `http.py`, `utils/`
-- `slan_cuan/tasks/` -- ecosystem-agnostic commands (`register`, `generate-security-metadata[-from-snapshot]`, build-index helper)
-- `slan_cuan/java/` -- Java: `extract`, `sign`, `publish`, `inject-sboms`, Maven/OSV helpers
-- `slan_cuan/python/` -- Python: `extract-filter`, `publish`, PyPI filename/purl kernel
-- `slan_cuan/javascript/` -- JavaScript/npm: `extract`, `upload`, `closure` (compliance graph), attestation, SBOM, provenance, semver
-- `slan_cuan/pulp/` -- Pulp REST clients (Maven/file/npm/python) plus a wrapper around the `hosted-pulp` CLI binary (installed in the image, used by Python publish)
-- `slan_cuan/trustify/` -- Trustify (TPA) client
-- `tekton/tasks/` -- Task manifests (Java and ecosystem-agnostic at top level; `python/`, `javascript/` per ecosystem)
-- `tekton/tasks/npm/` + `scripts/npm/` -- older shell-script-based npm tasks, not backed by CLI subcommands
-- `tests/` -- unit tests (`*_test.py`) mirroring the package layout (`tests/java/`, `tests/python/`, `tests/javascript/`, `tests/pulp/`, ...); `tests/integrity/` holds CLI<->Tekton contract tests, driven off the real Task YAMLs and a vendored `release-service-catalog` pipeline fixture (`vendor/release-service-utils` is a git submodule)
+See the [README](README.md#repository-layout) for the canonical layout. Ecosystem-specific code (`slan_cuan/java/`, `slan_cuan/python/`, `slan_cuan/javascript/`) must not leak into the shared core.
 
 ### CLI Structure
 
@@ -60,22 +49,7 @@ Task definitions are also published as a Tekton OCI bundle (`<tag>-bundle`) for 
 
 ### Tekton Tasks
 
-Each pipeline-facing CLI subcommand has a corresponding Task under `tekton/tasks/`, named `slan-cuan-<subcommand>` (ecosystem-specific manifests under `tekton/tasks/<ecosystem>/`). See [Tekton integration](docs/tekton.md) for the full list and environment variable mapping, and `tekton/tasks/` for the authoritative set.
-
-| Subcommand | Tekton Task |
-|------------|-------------|
-| `extract` | `slan-cuan-extract` |
-| `inject-sboms` | `slan-cuan-inject-sboms` |
-| `sign` | `slan-cuan-sign` |
-| `register` | `slan-cuan-register` |
-| `publish` | `slan-cuan-publish` |
-| `generate-security-metadata` | `slan-cuan-generate-security-metadata` |
-| `generate-security-metadata-from-snapshot` | `slan-cuan-generate-security-metadata-from-snapshot` |
-| `python extract-filter` | `slan-cuan-extract-filter` |
-| `python publish` | `slan-cuan-python-publish` |
-| `javascript extract` | `slan-cuan-javascript-extract` |
-| `javascript upload` | `slan-cuan-javascript-upload` |
-| `javascript closure update` | `slan-cuan-javascript-closure-update` |
+Each pipeline-facing CLI subcommand has a corresponding Task under `tekton/tasks/`, named `slan-cuan-<subcommand>` (ecosystem-specific manifests under `tekton/tasks/<ecosystem>/`). See [Tekton integration](docs/tekton.md#task-naming-convention) for the full subcommand-to-Task table and environment variable mapping.
 
 **Invariant:** When adding or modifying a CLI subcommand, the corresponding
 Tekton Task MUST be updated (and vice versa). The Task's `run` step

@@ -23,6 +23,9 @@ tekton/tasks/           # Tekton Task manifests, one per pipeline-facing CLI sub
 tekton/tasks/python/    # Python-ecosystem task manifests
 tekton/tasks/javascript/# JavaScript-ecosystem task manifests
 tekton/tasks/npm/       # older shell-script-based npm tasks (scripts/npm/)
+tests/                  # unit tests (*_test.py) mirroring the package layout;
+                        #   tests/integrity/ holds CLI<->Tekton contract tests
+vendor/                 # git submodule: release-service-utils
 ```
 
 ## Documentation
