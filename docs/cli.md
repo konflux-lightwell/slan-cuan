@@ -54,7 +54,7 @@ Subcommand-specific variables are documented in each subcommand's reference page
 |------------|-------|-------------|-------------|
 | [extract](extract.md) | Extract | `slan-cuan-extract` | Pull artifacts from PNC container images |
 | `inject-sboms` | Prepare | `slan-cuan-inject-sboms` | Inject enriched CycloneDX SBOMs into the build output before signing |
-| [sign](sign.md) | Sign | `slan-cuan-sign` | Cryptographically sign Maven artifacts on RADAS |
+| [sign](sign.md) | Sign | `slan-cuan-sign` | Cryptographically sign Maven artifacts via Konflux direct signing |
 | [register](register.md) | Register | `slan-cuan-register` | Upload SBOMs to Trustify for vulnerability cross-referencing |
 | [publish](publish.md) | Publish | `slan-cuan-publish` | Upload Maven artifacts to Pulp |
 | `generate-security-metadata` | Prepare | `slan-cuan-generate-security-metadata` | Generate OSV/VEX security metadata for a PNC container image |

@@ -16,7 +16,7 @@ The shared stages are common to all ecosystems; each ecosystem plugs in its own 
 
 1. **Extract** -- Pull artifacts from the build's container image (Java: PNC image; Python/JavaScript: component images listed in the Konflux snapshot)
 2. **Identify** -- Determine components, coordinates (Maven GAV / PyPI / npm purl), and metadata
-3. **Sign / attest** -- Java: sign artifacts on RADAS. JavaScript: cosign-signed npm attestations. Python: Tekton Chains provenance fetched, release payload filtered against build-index purls
+3. **Sign / attest** -- Java: sign artifacts via Konflux direct signing (`middleware-signing` internal-request pipeline). JavaScript: cosign-signed npm attestations. Python: Tekton Chains provenance fetched, release payload filtered against build-index purls
 4. **Register** -- Upload SBOMs and attestations to Atlas/Trustify (TPA) for vulnerability cross-referencing
 5. **Publish** -- Push artifacts to Pulp (Maven, Python, npm, or file repositories) for distribution via `packages.redhat.com`
 
