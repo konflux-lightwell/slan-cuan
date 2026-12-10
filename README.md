@@ -34,7 +34,7 @@ vendor/                 # git submodule: release-service-utils
 |----------|---------|
 | [CLI Reference](docs/cli.md) | Global options, environment variables, architecture, all subcommands |
 | [Extract](docs/extract.md) | Extract artifacts from PNC container images |
-| [Sign](docs/sign.md) | Cryptographically sign Maven artifacts on RADAS |
+| [Sign](docs/sign.md) | Cryptographically sign Maven artifacts via Konflux direct signing |
 | [Register](docs/register.md) | Upload SBOMs to Trustify for vulnerability cross-referencing |
 | [Publish](docs/publish.md) | Publish Maven artifacts to Pulp |
 | [Tekton Tasks](docs/tekton.md) | Tekton Task definitions, per-ecosystem pipeline topology, and integration |
