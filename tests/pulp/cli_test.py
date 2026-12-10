@@ -398,6 +398,19 @@ class TestUploadPythonContent:
         assert "--sha256" in args
 
     @patch("slan_cuan.pulp.cli.run_hosted_pulp")
+    def test_upload_is_always_orphan(
+        self, mock_run: Mock, tmp_path: Path
+    ) -> None:
+        """No --repository/--overwrite: hosted-pulp defaults to overwrite=true."""
+        f = tmp_path / "pkg-1.0-py3-none-any.whl"
+        f.write_text("wheel")
+        mock_run.return_value = {"pulp_href": "/a/"}
+        upload_python_content(f, _cfg(), sha256="deadbeef", attestations="[{}]")
+        call_args = mock_run.call_args[0]
+        assert "--repository" not in call_args
+        assert "--overwrite" not in call_args
+
+    @patch("slan_cuan.pulp.cli.run_hosted_pulp")
     def test_with_labels_and_attestations(
         self, mock_run: Mock, tmp_path: Path
     ) -> None:
