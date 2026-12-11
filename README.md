@@ -11,13 +11,11 @@ Shared core and per-ecosystem packages live side by side; an ecosystem kernel ne
 ```
 slan_cuan/              # shared core: OCI client, models, utils, snapshot parsing,
                         #   Chains provenance fetching, CLI entrypoint
-slan_cuan/tasks/        # ecosystem-agnostic commands (register,
-                        #   generate-security-metadata[-from-snapshot])
+slan_cuan/tasks/        # ecosystem-agnostic commands (generate-security-metadata[-from-snapshot])
 slan_cuan/java/         # Java ecosystem: extract, sign, publish, inject-sboms, maven helpers
 slan_cuan/python/       # Python ecosystem: PyPI filename/PURL kernel, extract-filter, publish
 slan_cuan/javascript/   # JavaScript ecosystem: extract, upload, closure (compliance graph)
 slan_cuan/pulp/         # Pulp REST clients and hosted-pulp CLI wrapper
-slan_cuan/trustify/     # Trustify (TPA) client
 tekton/tasks/           # Tekton Task manifests, one per pipeline-facing CLI subcommand
                         #   (Java and ecosystem-agnostic at the top level)
 tekton/tasks/python/    # Python-ecosystem task manifests
@@ -35,7 +33,6 @@ vendor/                 # git submodule: release-service-utils
 | [CLI Reference](docs/cli.md) | Global options, environment variables, architecture, all subcommands |
 | [Extract](docs/extract.md) | Extract artifacts from PNC container images |
 | [Sign](docs/sign.md) | Cryptographically sign Maven artifacts via Konflux direct signing |
-| [Register](docs/register.md) | Upload SBOMs to Trustify for vulnerability cross-referencing |
 | [Publish](docs/publish.md) | Publish Maven artifacts to Pulp |
 | [Tekton Tasks](docs/tekton.md) | Tekton Task definitions, per-ecosystem pipeline topology, and integration |
 | [Integrity Tests](tests/integrity/README.md) | CLI<->Tekton pipeline contract tests, vendored `release-service-catalog` fixture |

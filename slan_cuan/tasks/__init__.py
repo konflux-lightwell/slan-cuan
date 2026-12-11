@@ -10,7 +10,6 @@ from slan_cuan.tasks.generate_security_metadata import (
     generate_security_metadata,
     generate_security_metadata_from_snapshot,
 )
-from slan_cuan.tasks.register import register
 
 __all__ = [
     "extract",
@@ -18,6 +17,5 @@ __all__ = [
     "generate_security_metadata_from_snapshot",
     "inject_sboms",
     "publish",
-    "register",
     "sign",
 ]
