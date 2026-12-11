@@ -17,8 +17,7 @@ The shared stages are common to all ecosystems; each ecosystem plugs in its own 
 1. **Extract** -- Pull artifacts from the build's container image (Java: PNC image; Python/JavaScript: component images listed in the Konflux snapshot)
 2. **Identify** -- Determine components, coordinates (Maven GAV / PyPI / npm purl), and metadata
 3. **Sign / attest** -- Java: sign artifacts via Konflux direct signing (`middleware-signing` internal-request pipeline). JavaScript: cosign-signed npm attestations. Python: Tekton Chains provenance fetched, release payload filtered against build-index purls
-4. **Register** -- Upload SBOMs and attestations to Atlas/Trustify (TPA) for vulnerability cross-referencing
-5. **Publish** -- Push artifacts to Pulp (Maven, Python, npm, or file repositories) for distribution via `packages.redhat.com`
+4. **Publish** -- Push artifacts to Pulp (Maven, Python, npm, or file repositories) for distribution via `packages.redhat.com`
 
 JavaScript additionally maintains npm "Trusted Libraries" compliance records (levels and dependency gaps) in OCI via the `javascript closure` commands.
 
@@ -28,7 +27,7 @@ See the [README](README.md#repository-layout) for the canonical layout. Ecosyste
 
 ### CLI Structure
 
-Top-level group `slan-cuan` (`slan_cuan/cli.py`) with global options `--verbose`, `--dry-run`, `--ca-cert`, `--tekton-results-dir`. Ecosystem-agnostic and Java commands are top-level (`extract`, `sign`, `inject-sboms`, `publish`, `register`, `generate-security-metadata`, `generate-security-metadata-from-snapshot`); Python and JavaScript commands are grouped (`slan-cuan python ...`, `slan-cuan javascript ...`, `slan-cuan javascript closure ...`). New ecosystems get their own package and command group.
+Top-level group `slan-cuan` (`slan_cuan/cli.py`) with global options `--verbose`, `--dry-run`, `--ca-cert`, `--tekton-results-dir`. Ecosystem-agnostic and Java commands are top-level (`extract`, `sign`, `inject-sboms`, `publish`, `generate-security-metadata`, `generate-security-metadata-from-snapshot`); Python and JavaScript commands are grouped (`slan-cuan python ...`, `slan-cuan javascript ...`, `slan-cuan javascript closure ...`). New ecosystems get their own package and command group.
 
 Each subcommand that runs in a pipeline maps 1:1 to a Tekton Task; a few `javascript closure` commands (`seed`, `rebalance`, `show`, `show-index`) are ops-only with no Task.
 
@@ -67,7 +66,6 @@ environment variables must match the subcommand's Click options and their
 
 ### Downstream Systems
 
-- **Trustify (TPA)** -- SBOM ingestion and continuous CVE cross-referencing service.
 - **Pulp** -- Repository management for artifact distribution (S3 + CDN); Maven, Python, npm, and file repositories are used.
 - **Enterprise Contract (Conforma)** -- Policy-as-code gate evaluated before release.
 

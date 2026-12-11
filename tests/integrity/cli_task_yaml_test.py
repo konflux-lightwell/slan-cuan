@@ -95,16 +95,3 @@ def test_force_flag_is_not_flagged_as_missing_required_env_var() -> None:
 
     force_param = next(p for p in sub_ctx.command.params if p.name == "force")
     assert getattr(force_param, "required", False) is False
-
-
-def test_valuefrom_env_entries_do_not_crash_name_extraction() -> None:
-    """Pin: register.yaml's SSO_CLIENT_ID/SECRET use valueFrom with no key.
-
-    Name extraction must not assume 'value' exists.
-    """
-    task_doc = load_task_yaml("slan-cuan-register.yaml")
-    run_step = get_run_step(task_doc)
-    env_var_names = get_env_var_names(run_step)
-
-    assert "SLAN_CUAN_REGISTER_SSO_CLIENT_ID" in env_var_names
-    assert "SLAN_CUAN_REGISTER_SSO_CLIENT_SECRET" in env_var_names

@@ -13,7 +13,6 @@ from slan_cuan.tasks import (
     generate_security_metadata_from_snapshot,
     inject_sboms,
     publish,
-    register,
     sign,
 )
 
@@ -68,7 +67,6 @@ main.add_command(python_cli)
 main.add_command(javascript_cli)
 main.add_command(publish)
 main.add_command(sign)
-main.add_command(register)
 
 if __name__ == "__main__":
     main()
