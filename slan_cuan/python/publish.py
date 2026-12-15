@@ -17,14 +17,14 @@ Discovery uses ``slan_cuan.python.pypi.is_distribution_filename`` so
 sidecars (``.asc``, ``.sha256`` etc.) are never separate content units.
 ``chains-provenance/`` and ``PULP_MANIFEST`` are skipped.
 
-PEP 740 attestations: ``rh-sign-python-wheels`` writes a
-``<wheel>.attestation`` JSON object next to each wheel. Each one is read,
-wrapped as a one-item JSON list (the format ``hosted-pulp python content
-upload --attestations`` takes) and attached when the wheel is uploaded. A
-wheel without an attestation fails the publish before any upload unless
-``--allow-missing-attestations`` is set. Sdists are not signed, so theirs is
-optional. An attestation is only sent with an upload: a file skipped as
-identical to existing content keeps whatever provenance it already has.
+PEP 740 attestations: ``rh-sign-python-wheels`` signs every wheel and sdist
+and writes a ``<file>.attestation`` JSON object (exactly one attestation) next
+to each. Each one is read, wrapped as a one-item JSON list (the format
+``hosted-pulp python content upload --attestations`` takes) and attached when
+the file is uploaded. A file without an attestation fails the publish before
+any upload unless ``--allow-missing-attestations`` is set. An attestation is
+only sent with an upload: a file skipped as identical to existing content
+keeps whatever provenance it already has.
 """
 
 from __future__ import annotations
@@ -50,6 +50,8 @@ from slan_cuan.utils.checksum import compute_checksum
 
 DEFAULT_UPLOAD_WORKERS = 4
 ATTESTATION_SUFFIX = ".attestation"
+# Linux MAX_ARG_STRLEN is 128 KiB per argv element; leave room for the flag.
+_MAX_INLINE_ATTESTATION_BYTES = 120 * 1024
 
 
 @dataclass(frozen=True)
@@ -60,7 +62,7 @@ class PythonArtifact:
     file_path: Path
     sha256: str
     is_distribution: bool
-    # Compact JSON list holding the wheel's PEP 740 attestation, if any.
+    # Compact JSON list holding the file's PEP 740 attestation, if any.
     attestations: str | None = None
 
     @property
@@ -125,11 +127,18 @@ class PythonBuildOutput:
 def _load_attestations(dist_path: Path) -> str | None:
     """Return the ``<file>.attestation`` sidecar as a compact JSON list.
 
-    ``rh-sign-python-wheels`` writes one PEP 740 attestation object per
-    wheel; ``hosted-pulp ... --attestations`` takes a JSON list of them.
+    ``rh-sign-python-wheels`` writes exactly one PEP 740 attestation object
+    per wheel and sdist (a JSON list of several is not part of that
+    contract and is rejected); ``hosted-pulp ... --attestations`` takes a
+    JSON list, so the object is wrapped in one.
+
+    The list is passed inline on the command line, and Linux caps a single
+    argument at 128 KiB, so an oversized attestation is rejected here with a
+    clear error instead of failing in ``subprocess`` mid-publish.
 
     Raises:
-        click.ClickException: The sidecar is not a JSON object.
+        click.ClickException: The sidecar is not a PEP 740 attestation
+            object, or is too large to pass inline.
 
     """
     sidecar = dist_path.with_name(dist_path.name + ATTESTATION_SUFFIX)
@@ -146,7 +155,20 @@ def _load_attestations(dist_path: Path) -> str | None:
             f"Attestation {sidecar.name} must be a JSON object "
             f"(PEP 740 attestation), got {type(data).__name__}"
         )
-    return json.dumps([data], separators=(",", ":"))
+    envelope = data.get("envelope")
+    if data.get("version") != 1 or not isinstance(envelope, dict):
+        raise click.ClickException(
+            f"Attestation {sidecar.name} is not a PEP 740 attestation: "
+            'expected "version": 1 and an "envelope" object'
+        )
+    payload = json.dumps([data], separators=(",", ":"))
+    if len(payload.encode("utf-8")) > _MAX_INLINE_ATTESTATION_BYTES:
+        raise click.ClickException(
+            f"Attestation {sidecar.name} is too large to pass to hosted-pulp "
+            f"inline ({len(payload.encode('utf-8'))} bytes, limit "
+            f"{_MAX_INLINE_ATTESTATION_BYTES})"
+        )
+    return payload
 
 
 def _pulp_labels_from_snapshot(
@@ -201,7 +223,7 @@ def _print_dry_run(
         marker = "attested" if a.attestations else "no attestation"
         click.echo(f"  {a.relative_path} ({marker})")
     click.echo(
-        "Wheels without an attestation: "
+        "Files without an attestation: "
         + (
             "published anyway (--allow-missing-attestations)"
             if allow_missing_attestations
@@ -326,22 +348,18 @@ def _plan_against_repository(
 def _require_attestations(
     artifacts: tuple[PythonArtifact, ...], *, allow_missing: bool
 ) -> None:
-    """Fail if a wheel about to be uploaded has no PEP 740 attestation.
+    """Fail if a file about to be uploaded has no PEP 740 attestation.
 
     Raises:
-        click.ClickException: A wheel has no ``.attestation`` sidecar and
-            ``allow_missing`` is not set.
+        click.ClickException: A wheel or sdist has no ``.attestation``
+            sidecar and ``allow_missing`` is not set.
 
     """
-    missing = [
-        a.relative_path
-        for a in artifacts
-        if a.attestations is None and a.filename.lower().endswith(".whl")
-    ]
+    missing = [a.relative_path for a in artifacts if a.attestations is None]
     if not missing:
         return
     message = (
-        f"{len(missing)} wheel(s) have no {ATTESTATION_SUFFIX} sidecar: "
+        f"{len(missing)} file(s) have no {ATTESTATION_SUFFIX} sidecar: "
         f"{', '.join(missing)}"
     )
     if not allow_missing:
@@ -391,7 +409,7 @@ def _upload_to_pulp_via_cli(
     Existing repository content is checked first: identical filenames are
     skipped, different content fails (or is replaced with
     ``allow_content_replace``), and the result is verified afterwards.
-    Wheels about to be uploaded must carry an attestation unless
+    Files about to be uploaded must carry an attestation unless
     ``allow_missing_attestations``.
     """
     uploaded = 0
@@ -698,7 +716,7 @@ def _publish_planned(
     default=False,
     envvar="SLAN_CUAN_PYTHON_PUBLISH_ALLOW_MISSING_ATTESTATIONS",
     help=(
-        "Publish wheels that have no <wheel>.attestation sidecar (PEP 740) "
+        "Publish files that have no <file>.attestation sidecar (PEP 740) "
         "instead of failing. Use only for landing repositories. Default: "
         "fail, uploading nothing."
     ),
