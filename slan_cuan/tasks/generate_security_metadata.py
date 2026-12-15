@@ -951,7 +951,12 @@ _OSIDB_TOKEN_RETRY_BACKOFF = float(os.getenv("OSIDB_TOKEN_RETRY_BACKOFF", "2.0")
 
 
 def _get_osidb_auth_token(
-    api_url: str, principal: str, keytab: str, *, verbose: bool = False
+    api_url: str,
+    principal: str,
+    keytab: str,
+    *,
+    verbose: bool = False,
+    proxy: str | None = None,
 ) -> str:
     # Lazy imports: these come from the optional "kerberos" extra and must not
     # break importing this module (and hence the CLI) when it is not installed.
@@ -999,6 +1004,7 @@ def _get_osidb_auth_token(
                 token_url,
                 timeout=_OSIDB_TOKEN_REQUEST_TIMEOUT,
                 auth=auth,
+                **({"proxies": {"http": proxy, "https": proxy}} if proxy else {}),
             )
             response.raise_for_status()
             payload = response.json()
@@ -1039,6 +1045,12 @@ def _get_osidb_auth_token(
     help="The filename of the build index JSON file "
     "relative to the base directory.",
     default="gav-index.json",
+)
+@click.option(
+    "--osidb-proxy",
+    envvar="SLAN_CUAN_OSIDB_PROXY",
+    default="",
+    help="HTTP proxy for OSIDB token and API requests only.",
 )
 @click.option(
     "--osidb-api-url",
@@ -1104,6 +1116,7 @@ def generate_security_metadata(
     osidb_api_url: str,
     osidb_keytab: str,
     osidb_kerberos_principal: str,
+    osidb_proxy: str,
     output_dir: Path,
     advisory_id: str,
     workdir: Path,
@@ -1141,13 +1154,18 @@ def generate_security_metadata(
             osidb_api_url,
             osidb_kerberos_principal,
             osidb_keytab,
+            proxy=osidb_proxy,
             verbose=ctx.verbose,
         )
         # OsidbClient appends /osidb/api/v1/... paths itself, so pass only
         # the base URL (scheme + host) — not the full API path.
         _parsed = urlparse(osidb_api_url)
         osidb_base_url = f"{_parsed.scheme}://{_parsed.netloc}"
-        osidb_client = OsidbClient(base_url=osidb_base_url, token=auth_token)
+        osidb_client = OsidbClient(
+            base_url=osidb_base_url,
+            token=auth_token,
+            **({"proxy": osidb_proxy} if osidb_proxy else {}),
+        )
         if not osidb_client.available:
             click.echo("Failed to create OSIDB client, exiting.")
             raise click.Abort()
@@ -1267,6 +1285,7 @@ def _build_osidb_client(
     osidb_kerberos_principal: str,
     *,
     verbose: bool = False,
+    proxy: str | None = None,
 ) -> OsidbClient:
     """Build an OSIDB client; fails closed when the keytab is unusable.
 
@@ -1299,12 +1318,17 @@ def _build_osidb_client(
         osidb_kerberos_principal,
         osidb_keytab,
         verbose=verbose,
+        proxy=proxy,
     )
     # OsidbClient appends /osidb/api/v1/... paths itself, so pass only the
     # base URL (scheme + host) — not the full API path.
     _parsed = urlparse(osidb_api_url)
     osidb_base_url = f"{_parsed.scheme}://{_parsed.netloc}"
-    osidb_client = OsidbClient(base_url=osidb_base_url, token=auth_token)
+    osidb_client = OsidbClient(
+        base_url=osidb_base_url,
+        token=auth_token,
+        **({"proxy": proxy} if proxy else {}),
+    )
     if not osidb_client.available:
         click.echo("Failed to create OSIDB client, exiting.")
         raise click.Abort()
@@ -1390,6 +1414,12 @@ def _generate_osv_for_index(
     help="The URL of the OSIDB API to use for authentication on OSIDB.",
 )
 @click.option(
+    "--osidb-proxy",
+    envvar="SLAN_CUAN_OSIDB_PROXY",
+    default="",
+    help="HTTP proxy for OSIDB token and API requests only.",
+)
+@click.option(
     "--osidb-keytab",
     type=str,
     default="",
@@ -1421,6 +1451,7 @@ def generate_security_metadata_from_snapshot(
     osidb_api_url: str,
     osidb_keytab: str,
     osidb_kerberos_principal: str,
+    osidb_proxy: str,
     registry_config: Path | None,
 ) -> None:
     """Generate OSV metadata for every component image in a snapshot.
@@ -1442,6 +1473,7 @@ def generate_security_metadata_from_snapshot(
         osidb_keytab,
         osidb_kerberos_principal,
         verbose=ctx.verbose,
+        proxy=osidb_proxy,
     )
 
     referrer_count = 0

@@ -245,6 +245,22 @@ to be uploaded needs the `<file>.attestation` sidecar written by
 - `PULP_LABELS` -- JSON object with the labels attached to each content unit
 - `PUBLISH_RESULT_PATH` -- Path of the `publish-result.json` written next to the payload
 
+## OSIDB Proxy Configuration
+
+The `slan-cuan-generate-security-metadata` and
+`slan-cuan-generate-security-metadata-from-snapshot` Tasks accept the optional
+string parameter `OSIDB_PROXY`, defaulting to `""`:
+
+```yaml
+params:
+  - name: OSIDB_PROXY
+    value: http://squid.corp.redhat.com:3128
+```
+
+Each Task passes this parameter to its `run` step as `SLAN_CUAN_OSIDB_PROXY`.
+It applies to OSIDB token and API requests only. An empty value preserves existing
+routing. See the [CLI reference](cli.md#osidb-proxy) for behavior.
+
 ## Pipeline Topology
 
 Each ecosystem composes the Tasks differently. The typical topologies are sequential:

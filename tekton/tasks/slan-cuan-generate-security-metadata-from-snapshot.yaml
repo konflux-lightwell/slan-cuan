@@ -33,6 +33,10 @@ spec:
       description: OCI artifact type used to discover the build-index referrer.
       type: string
       default: application/vnd.lightwell.build-index.v1+json
+    - name: OSIDB_PROXY
+      description: Optional HTTP proxy for OSIDB token and API requests only.
+      type: string
+      default: ""
     - name: OSIDB_API_URL
       description: The URL of the OSIDB API to use for authentication on OSIDB.
       type: string
@@ -122,6 +126,8 @@ spec:
           name: osidb-keytab-secret
           readOnly: true
       env:
+        - name: SLAN_CUAN_OSIDB_PROXY
+          value: $(params.OSIDB_PROXY)
         - name: SLAN_CUAN_GENERATE_SECURITY_METADATA_FROM_SNAPSHOT_SNAPSHOT_PATH
           value: $(params.WORKDIR)/$(params.SNAPSHOT_PATH)
         - name: SLAN_CUAN_GENERATE_SECURITY_METADATA_FROM_SNAPSHOT_WORKDIR

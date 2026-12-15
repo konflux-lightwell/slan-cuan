@@ -46,6 +46,26 @@ Hyphens in flag names become underscores. CLI flags always override environment 
 
 Subcommand-specific variables are documented in each subcommand's reference page.
 
+## OSIDB Proxy
+
+Both `generate-security-metadata` and `generate-security-metadata-from-snapshot`
+accept `--osidb-proxy`, with the shared environment variable
+`SLAN_CUAN_OSIDB_PROXY`. The flag overrides the environment variable.
+
+```bash
+export SLAN_CUAN_OSIDB_PROXY=http://squid.corp.redhat.com:3128
+slan-cuan generate-security-metadata-from-snapshot --snapshot-path snapshot.json --output-dir output
+```
+
+This setting routes only OSIDB token authentication and API requests through the
+specified HTTP proxy. OSIDB API requests follow standard urllib proxy handling,
+including `NO_PROXY` exclusions.
+HTTPS uses CONNECT with certificate verification enabled. Kerberos initialization
+and traffic to other services retain their existing behavior. An empty or unset
+setting preserves the usual proxy environment handling.
+
+For the Tekton Task parameter, see [OSIDB proxy configuration](tekton.md#osidb-proxy-configuration).
+
 ## Subcommands
 
 ### Top-level subcommands (Java and ecosystem-agnostic)

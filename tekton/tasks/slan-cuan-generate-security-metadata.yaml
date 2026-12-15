@@ -31,7 +31,9 @@ spec:
       type: string
       default: /var/workdir/extracted
     - name: OUTPUT_DIR
-      description: The directory to output the OSV and VEX documents to, which is the extracted directory + security_metadata.
+      description: >-
+        The directory to output the OSV and VEX documents to,
+        which is the extracted directory + security_metadata.
       type: string
       default: $(params.WORKDIR)/security_metadata
     - name: REPOSITORY_URL
@@ -40,6 +42,10 @@ spec:
         When set, overrides the vuln-based inference. Typically the Pulp
         Maven distribution URL (e.g. https://packages.redhat.com/lightwell/java/remediated/).
         Leave empty to use the default vuln-based routing.
+      type: string
+      default: ""
+    - name: OSIDB_PROXY
+      description: Optional HTTP proxy for OSIDB token and API requests only.
       type: string
       default: ""
     - name: OSIDB_API_URL
@@ -128,6 +134,8 @@ spec:
           name: osidb-keytab-secret
           readOnly: true
       env:
+        - name: SLAN_CUAN_OSIDB_PROXY
+          value: $(params.OSIDB_PROXY)
         - name: SLAN_CUAN_GENERATE_SECURITY_METADATA_INDEX_BASEDIR
           value: $(params.INDEX_BASEDIR)
         - name: SLAN_CUAN_GENERATE_SECURITY_METADATA_INDEX_FILENAME
