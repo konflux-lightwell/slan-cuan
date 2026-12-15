@@ -107,7 +107,9 @@ Labels are also:
 | `--pulp-file-repository` | string | When OSV present | -- | Pulp File repository name for OSV upload |
 | `--pulp-vex-repository` | string | When VEX present | -- | Pulp File repository name for VEX upload |
 | `--github-osv-repo` | string | No | -- | GitHub repo (`owner/name`) to also publish OSV records to |
-| `--github-osv-token` | string | With `--github-osv-repo` | -- | Token with write access to the OSV repo |
+| `--github-osv-token` | string | With `--github-osv-repo`, unless App credentials are set | -- | Token with write access to the OSV repo |
+| `--github-osv-app-id` | string | With `--github-osv-app-private-key` | -- | GitHub App ID; takes precedence over `--github-osv-token` (see GitHub App credentials) |
+| `--github-osv-app-private-key` | string | With `--github-osv-app-id` | -- | GitHub App PEM private key (the key itself, not a path) |
 | `--github-osv-branch` | string | No | `main` | Branch to commit records onto |
 | `--github-osv-path` | string | No | `advisories` | Directory prefix inside the OSV repo (osv.dev ingests only this directory; empty means repo root) |
 
@@ -136,6 +138,8 @@ See [CLI Reference](cli.md#environment-variables) for naming conventions.
 | `--pulp-vex-repository` | `SLAN_CUAN_PUBLISH_PULP_VEX_REPOSITORY` |
 | `--github-osv-repo` | `SLAN_CUAN_PUBLISH_GITHUB_OSV_REPO` |
 | `--github-osv-token` | `SLAN_CUAN_PUBLISH_GITHUB_OSV_TOKEN` |
+| `--github-osv-app-id` | `SLAN_CUAN_PUBLISH_GITHUB_OSV_APP_ID` |
+| `--github-osv-app-private-key` | `SLAN_CUAN_PUBLISH_GITHUB_OSV_APP_PRIVATE_KEY` |
 | `--github-osv-branch` | `SLAN_CUAN_PUBLISH_GITHUB_OSV_BRANCH` |
 | `--github-osv-path` | `SLAN_CUAN_PUBLISH_GITHUB_OSV_PATH` |
 
@@ -246,7 +250,8 @@ Generated OSV/VEX records are published to two destinations:
   isn't intended, an enrichment source answered differently (e.g. NVD was
   rate-limited in one of the runs): re-run later instead.
 - **GitHub repository** (`--github-osv-repo`, optional) — when set together
-  with `--github-osv-token`, records are committed and pushed to the OSV git
+  with credentials (GitHub App or token, see GitHub App credentials), records
+  are committed and pushed to the OSV git
   repository (e.g. `project-lightwell/lightwell-osv`) under
   `--github-osv-path` as a single commit. This runs **in addition to** the
   Pulp upload; leaving `--github-osv-repo` unset disables it and preserves
@@ -273,10 +278,29 @@ is selected independently of the Pulp routing and fails closed:
   recognized as the backport repository; a novel or unrecognized repository
   name fails the run.
 
-These checks run before anything is uploaded to Pulp. In Tekton, the token
-comes from the Secret named by the `GITHUB_OSV_TOKEN_SECRET` param (key
-`token`); a missing Secret or key surfaces as an empty-token error naming that
-param.
+These checks run before anything is uploaded to Pulp. In Tekton, the
+credentials come from the Secret named by the `GITHUB_OSV_TOKEN_SECRET` param
+(keys `app-id` and `private-key` for a GitHub App, or `token`); a missing
+Secret or keys surface as a no-credentials error naming that param.
+Credentials without `--github-osv-repo` leave GitHub publication off (with a
+message) rather than failing, because the release namespace can hold the
+Secret for pipelines that don't publish to GitHub.
+
+### GitHub App credentials
+
+With `--github-osv-app-id` and `--github-osv-app-private-key`, `publish`
+signs a short-lived JWT with the App's private key, looks up the App's
+installation on `--github-osv-repo`, and requests an installation token
+limited to that repository with `contents: write`. The token is created right
+before the push (after the Pulp uploads), so its one-hour lifetime isn't spent
+on uploads, and a dry run never contacts GitHub. The push itself is unchanged:
+git authenticates as `x-access-token` with the installation token, exactly as
+with a personal token. The App must be installed on the repository, and the
+branch must allow the App to push.
+
+When both App credentials and `--github-osv-token` are set, the App is used
+and the token ignored, so a Secret can carry both while moving from a personal
+token to an App, and the `token` key can be removed afterwards (LWLP-5179).
 
 GitHub publication is idempotent: re-publishing records identical to the
 repository's current contents produces no commit. The pushed commit SHA and
