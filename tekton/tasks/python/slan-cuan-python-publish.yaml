@@ -158,7 +158,7 @@ spec:
         - name: caCertPath
           value: /mnt/trusted-ca/$(params.caTrustConfigMapKey)
     - name: run
-      image: quay.io/light-factory/slan-cuan:latest@sha256:c1499fbe941b2ee59ae08c2e1ee51985a3a737cdde4f19c9e98db59532e13677
+      image: quay.io/light-factory/slan-cuan:latest@sha256:34c6a42f864b715c8d6c56f9210d7b56a6aaa4f59a7edb007688b550d144016c
       imagePullPolicy: Always
       args:
         - --verbose
