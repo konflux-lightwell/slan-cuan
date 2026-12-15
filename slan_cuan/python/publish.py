@@ -510,7 +510,10 @@ def _publish_planned(
     # Upload orphans — optionally parallel
     def _upload_one(artifact: PythonArtifact) -> str:
         if ctx.verbose:
-            click.echo(f"Uploading: {artifact.relative_path}")
+            note = (
+                "with attestation" if artifact.attestations else "no attestation"
+            )
+            click.echo(f"Uploading: {artifact.relative_path} ({note})")
         href = upload_python_content(
             artifact.file_path,
             config,
@@ -548,6 +551,11 @@ def _publish_planned(
         raise click.ClickException(
             f"{upload_failed} upload(s) failed with 503; failing publish"
         )
+
+    attested = sum(1 for a in uploadable if a.attestations)
+    click.echo(
+        f"Attestations sent with upload: {attested} of {len(uploadable)} file(s)"
+    )
 
     repository_version = None
     if content_hrefs and plan.stale_hrefs:

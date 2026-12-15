@@ -621,6 +621,7 @@ def test_attestation_is_passed_as_a_one_item_json_list(
     sent = mock_up.call_args.kwargs["attestations"]
     assert json.loads(sent) == [_ATTESTATION]
     assert "\n" not in sent
+    assert "Attestations sent with upload: 1 of 1 file(s)" in result.output
 
 
 @patch("slan_cuan.pulp.cli.modify_python_repository")
@@ -656,6 +657,7 @@ def test_allow_missing_attestations_publishes_without_them(
     assert result.exit_code == 0, result.output
     assert "publishing without attestations" in result.output
     assert mock_up.call_args.kwargs["attestations"] is None
+    assert "Attestations sent with upload: 0 of 1 file(s)" in result.output
 
 
 @patch("slan_cuan.pulp.cli.modify_python_repository")
