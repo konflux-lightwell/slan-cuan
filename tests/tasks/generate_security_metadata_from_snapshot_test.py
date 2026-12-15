@@ -255,6 +255,7 @@ def test_warns_when_no_component_has_a_referrer(
     mock_process_osv.assert_not_called()
 
 
+@pytest.mark.parametrize("proxy", ["", "http://squid.example.com:3128"])
 @patch("fath_cuan.osidb.OsidbClient")
 @patch("slan_cuan.tasks.generate_security_metadata._get_osidb_auth_token")
 @patch("slan_cuan.tasks.generate_security_metadata.oci")
@@ -267,6 +268,7 @@ def test_builds_osidb_client_once_across_all_components(
     fake_osv_records: list[dict],
     ctx: GlobalContext,
     tmp_path: Path,
+    proxy: str,
 ) -> None:
     """OSIDB auth happens once and the client is reused for every image."""
     snapshot = tmp_path / "snapshot.json"
@@ -305,10 +307,13 @@ def test_builds_osidb_client_once_across_all_components(
         osidb_api_url="https://osidb.example.com/api/v1",
         osidb_kerberos_principal="user@REALM",
         osidb_keytab=keytab,
+        osidb_proxy=proxy,
     )
 
     assert result.exit_code == 0, result.output
     mock_get_token.assert_called_once()
+    assert mock_get_token.call_args.kwargs["proxy"] == proxy
+    assert mock_osidb_client_cls.call_args.kwargs.get("proxy") == (proxy or None)
     assert mock_process_osv.call_count == 2
     for call in mock_process_osv.call_args_list:
         assert call.kwargs["osidb_client"] is mock_client

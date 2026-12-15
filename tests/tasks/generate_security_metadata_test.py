@@ -136,6 +136,7 @@ def _invoke(
     osidb_kerberos_principal="user@REALM",
     osidb_api_url="https://osidb.example.com/api/v1",
     advisory_id=None,
+    osidb_proxy=None,
 ):
     args = [
         "--index-basedir",
@@ -153,6 +154,8 @@ def _invoke(
         args += ["--index-filename", index_filename]
     if osidb_keytab is not None:
         args += ["--osidb-keytab", str(osidb_keytab)]
+    if osidb_proxy is not None:
+        args += ["--osidb-proxy", osidb_proxy]
     if advisory_id is not None:
         args += ["--advisory-id", advisory_id]
     return runner.invoke(generate_security_metadata, args, obj=ctx)
@@ -535,6 +538,7 @@ def test_empty_vulnerabilities_skip_osidb_with_valid_keytab(
     )
 
 
+@pytest.mark.parametrize("proxy", ["", "http://squid.example.com:3128"])
 @patch("fath_cuan.osidb.OsidbClient")
 @patch("slan_cuan.tasks.generate_security_metadata._get_osidb_auth_token")
 @patch("slan_cuan.tasks.generate_security_metadata.process_osv")
@@ -545,6 +549,7 @@ def test_valid_keytab_creates_osidb_client(
     fake_osv_records: list[dict],
     ctx: GlobalContext,
     tmp_path: Path,
+    proxy: str,
 ) -> None:
     """A valid keytab authenticates and passes the client to process_osv."""
     index_dir = tmp_path / "index"
@@ -577,16 +582,19 @@ def test_valid_keytab_creates_osidb_client(
         osidb_keytab=keytab,
         osidb_kerberos_principal=principal,
         osidb_api_url=api_url,
+        osidb_proxy=proxy,
     )
 
     assert result.exit_code == 0, result.output
     assert "Creating OSIDB client" in result.output
 
     mock_get_token.assert_called_once_with(
-        api_url, principal, str(keytab), verbose=False
+        api_url, principal, str(keytab), verbose=False, proxy=proxy
     )
     mock_osidb_client_cls.assert_called_once_with(
-        base_url="https://osidb.example.com", token="jwt-token-123"
+        base_url="https://osidb.example.com",
+        token="jwt-token-123",
+        **({"proxy": proxy} if proxy else {}),
     )
     mock_process_osv.assert_called_once()
     call_args = mock_process_osv.call_args
