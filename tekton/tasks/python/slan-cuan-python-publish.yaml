@@ -28,9 +28,9 @@ spec:
     adds the new one. After association the repository is re-read and the
     task fails unless it holds exactly the local bytes.
 
-    Each wheel is uploaded with its PEP 740 attestation, read from the
-    <wheel>.attestation sidecar that rh-sign-python-wheels writes, so that
-    task must run before this one. A wheel to be uploaded without a sidecar
+    Each wheel and sdist is uploaded with its PEP 740 attestation, read from
+    the <file>.attestation sidecar that rh-sign-python-wheels writes, so that
+    task must run before this one. A file to be uploaded without a sidecar
     fails the task before any upload; set ALLOW_MISSING_ATTESTATIONS="true"
     only for landing repositories.
 
@@ -78,9 +78,10 @@ spec:
       default: "false"
     - name: ALLOW_MISSING_ATTESTATIONS
       description: >-
-        When "true", publish wheels that have no <wheel>.attestation sidecar
-        (PEP 740). Use only for landing repositories. The default "false"
-        fails the task, uploading nothing, when a wheel has no attestation.
+        When "true", publish wheels and sdists that have no <file>.attestation
+        sidecar (PEP 740). Use only for landing repositories. The default
+        "false" fails the task, uploading nothing, when a file has no
+        attestation.
       type: string
       default: "false"
     - name: UPLOAD_WORKERS

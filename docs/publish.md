@@ -432,21 +432,27 @@ with the same basename but different content are rejected up front.
 
 ## Python Publish: Attestations
 
-`rh-sign-python-wheels` writes a PEP 740 attestation next to each wheel as
-`<wheel>.attestation`, a single JSON object. `slan-cuan python publish` reads
-it, wraps it as a one-item JSON list, and passes it to
-`hosted-pulp python content upload --attestations` when that wheel is
+`rh-sign-python-wheels` signs every wheel and sdist and writes a PEP 740
+attestation next to each as `<file>.attestation`: a single JSON object, one
+attestation per file. `slan-cuan python publish` reads it, wraps it as a
+one-item JSON list, and passes it to
+`hosted-pulp python content upload --attestations` when that file is
 uploaded. The sidecar itself is never uploaded as a content unit.
 
-- A wheel to be uploaded with **no sidecar** fails the publish before any
-  upload. `--allow-missing-attestations`
+- A wheel or sdist to be uploaded with **no sidecar** fails the publish
+  before any upload. `--allow-missing-attestations`
   (`SLAN_CUAN_PYTHON_PUBLISH_ALLOW_MISSING_ATTESTATIONS`) publishes it
   anyway with a warning; use it only for landing repositories.
-- A sidecar that is not a JSON object fails the publish.
-- Sdists are not signed, so an sdist without a sidecar is fine.
+- A sidecar that is not a PEP 740 attestation object (`"version": 1` and an
+  `"envelope"` object), including a JSON list of several attestations,
+  fails the publish up front.
+- The attestation is passed inline on the command line, so one larger than
+  120 KiB (Linux allows 128 KiB per argument) fails the publish up front
+  instead of failing mid-publish. Whether `hosted-pulp` accepts `@file` for
+  `--attestations` is unconfirmed.
 - A file skipped as identical to existing content is not re-uploaded, so
   nothing is attached to it: it keeps whatever provenance it already has,
-  and a skipped wheel needs no sidecar.
+  and a skipped file needs no sidecar.
 - A replaced file (`--allow-content-replace`) is uploaded with the new
   bytes' attestation.
 

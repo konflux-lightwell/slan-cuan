@@ -236,8 +236,8 @@ auth or `--insecure`). The CA bundle comes from the `trusted-ca` ConfigMap via
 the global `SLAN_CUAN_CA_CERT`. `ALLOW_CONTENT_REPLACE` defaults to `false`;
 see [Python Publish: Existing Content](publish.md#python-publish-existing-content)
 for when a same-filename, different-content file fails or is replaced.
-`ALLOW_MISSING_ATTESTATIONS` also defaults to `false`: every wheel to be
-uploaded needs the `<wheel>.attestation` sidecar written by
+`ALLOW_MISSING_ATTESTATIONS` also defaults to `false`: every wheel and sdist
+to be uploaded needs the `<file>.attestation` sidecar written by
 `rh-sign-python-wheels`, which must therefore run before this task. See
 [Python Publish: Attestations](publish.md#python-publish-attestations).
 
