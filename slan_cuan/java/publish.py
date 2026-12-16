@@ -2498,9 +2498,17 @@ def publish(
             github_osv_app_id and github_osv_app_private_key
         )
         github_osv_has_credentials = bool(github_osv_use_app or github_osv_token)
-        if github_osv_repo and (
-            bool(github_osv_app_id) != bool(github_osv_app_private_key)
-        ):
+        github_osv_app_incomplete = bool(github_osv_app_id) != bool(
+            github_osv_app_private_key
+        )
+        if github_osv_app_incomplete and not github_osv_repo:
+            click.echo(
+                "GitHub OSV: GitHub App credentials are incomplete (need both "
+                "--github-osv-app-id and --github-osv-app-private-key; in "
+                "Tekton, the 'app-id' and 'private-key' Secret keys).",
+                err=True,
+            )
+        if github_osv_repo and github_osv_app_incomplete:
             raise click.UsageError(
                 "GitHub App credentials are incomplete: set both "
                 "--github-osv-app-id and --github-osv-app-private-key. In "
@@ -2522,7 +2530,8 @@ def publish(
             # simply off (2026-11-11 incident).
             click.echo(
                 "GitHub OSV: credentials are set but --github-osv-repo is "
-                "empty; GitHub publication is off."
+                "empty; GitHub publication is off.",
+                err=True,
             )
         github_osv_enabled = bool(github_osv_repo and github_osv_has_credentials)
 
@@ -2585,7 +2594,8 @@ def publish(
                 if github_osv_token:
                     click.echo(
                         "GitHub OSV: using the GitHub App credentials; "
-                        "ignoring --github-osv-token."
+                        "ignoring --github-osv-token.",
+                        err=True,
                     )
                 gh_token = _github_app_token_source(
                     github_osv_app_id or "",

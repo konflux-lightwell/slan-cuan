@@ -291,9 +291,13 @@ Secret for pipelines that don't publish to GitHub.
 With `--github-osv-app-id` and `--github-osv-app-private-key`, `publish`
 signs a short-lived JWT with the App's private key, looks up the App's
 installation on `--github-osv-repo`, and requests an installation token
-limited to that repository with `contents: write`. The token is created right
-before the push (after the Pulp uploads), so its one-hour lifetime isn't spent
-on uploads, and a dry run never contacts GitHub. The push itself is unchanged:
+limited to that repository with `contents: write`. The token is created when
+the GitHub step starts (after the Pulp uploads) and covers its clone, push and
+retries, so its one-hour lifetime isn't spent on uploads, and a dry run never
+contacts GitHub. Transient GitHub failures (HTTP 5xx, 429, network errors) are
+retried up to three times with backoff; a wrong key or a missing installation
+fails at once. A failure here fails the task after Pulp has published; re-run
+the task (Pulp uploads are idempotent). The push itself is unchanged:
 git authenticates as `x-access-token` with the installation token, exactly as
 with a personal token. The App must be installed on the repository, and the
 branch must allow the App to push.
@@ -301,6 +305,10 @@ branch must allow the App to push.
 When both App credentials and `--github-osv-token` are set, the App is used
 and the token ignored, so a Secret can carry both while moving from a personal
 token to an App, and the `token` key can be removed afterwards (LWLP-5179).
+
+When rotating the App's private key, update `app-id` and `private-key` in the
+Secret together (one Vault write). Only one of the two set is reported as
+incomplete credentials and, with `--github-osv-repo` set, fails the run.
 
 GitHub publication is idempotent: re-publishing records identical to the
 repository's current contents produces no commit. The pushed commit SHA and

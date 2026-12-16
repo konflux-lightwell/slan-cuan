@@ -107,3 +107,95 @@ def test_token_request_failure_carries_status_not_secrets(keypair) -> None:
         )
     assert "HTTP 403: nope" in str(err.value)
     assert "BEGIN" not in str(err.value)
+
+
+def _scripted(keypair, responses: list):
+    """Return a transport that answers each request with the next scripted reply.
+
+    Each entry is an httpx.Response or an exception instance to raise.
+    """
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(f"{request.method} {request.url.path}")
+        reply = responses.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    return httpx.MockTransport(handler), calls
+
+
+_INSTALLED = httpx.Response(200, json={"id": 77})
+_TOKEN = httpx.Response(201, json={"token": "ghs_installation"})
+
+
+def test_transient_5xx_is_retried_then_succeeds(keypair) -> None:
+    """A 503 on the lookup is retried with backoff, then the token is minted."""
+    transport, calls = _scripted(
+        keypair, [httpx.Response(503), _INSTALLED, _TOKEN]
+    )
+    sleeps: list[float] = []
+    token = installation_token(
+        "1", keypair[0], REPO, transport=transport, sleep=sleeps.append
+    )
+    assert token == "ghs_installation"
+    assert len(calls) == 3
+    assert len(sleeps) == 1
+
+
+def test_network_error_is_retried(keypair) -> None:
+    """A connection error is transient too."""
+    transport, _ = _scripted(
+        keypair, [httpx.ConnectError("boom"), _INSTALLED, _TOKEN]
+    )
+    sleeps: list[float] = []
+    assert (
+        installation_token(
+            "1", keypair[0], REPO, transport=transport, sleep=sleeps.append
+        )
+        == "ghs_installation"
+    )
+    assert len(sleeps) == 1
+
+
+def test_persistent_transient_failure_gives_up(keypair) -> None:
+    """After max_attempts transient failures the error names the attempts."""
+    transport, calls = _scripted(
+        keypair, [httpx.Response(429, json={"message": "slow down"})] * 3
+    )
+    with pytest.raises(GitHubAppError, match=r"HTTP 429: slow down \(after 3"):
+        installation_token(
+            "1", keypair[0], REPO, transport=transport, sleep=lambda _: None
+        )
+    assert len(calls) == 3
+
+
+def test_non_transient_failure_is_not_retried(keypair) -> None:
+    """A 401 (wrong key) fails at once; retrying can't fix it."""
+    transport, calls = _scripted(
+        keypair, [httpx.Response(401, json={"message": "Bad credentials"})]
+    )
+    with pytest.raises(GitHubAppError, match="HTTP 401: Bad credentials"):
+        installation_token(
+            "1", keypair[0], REPO, transport=transport, sleep=lambda _: None
+        )
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "replies",
+    [
+        [httpx.Response(200, content=b"not json")],
+        [httpx.Response(200, json=["unexpected"])],
+        [_INSTALLED, httpx.Response(201, content=b"<html>")],
+        [httpx.Response(200, json={})],
+    ],
+)
+def test_unusable_json_is_a_clean_error(keypair, replies) -> None:
+    """Garbage in a 200/201 raises GitHubAppError, not KeyError or ValueError."""
+    transport, _ = _scripted(keypair, list(replies))
+    with pytest.raises(GitHubAppError):
+        installation_token(
+            "1", keypair[0], REPO, transport=transport, sleep=lambda _: None
+        )

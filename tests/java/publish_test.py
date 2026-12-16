@@ -6262,6 +6262,9 @@ def test_publish_github_credentials_without_repo_leave_github_off(
         )
         assert result.exit_code == 0, result.output
         assert ("GitHub publication is off" in result.output) is announced
+        # Incomplete App credentials are always reported, repo or not.
+        incomplete = "credentials are incomplete" in result.output
+        assert incomplete is not announced
     mock_gh_cls.assert_not_called()
 
 
