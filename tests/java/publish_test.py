@@ -6228,16 +6228,108 @@ def test_publish_github_repo_without_token_points_at_secret(
     )
 
     assert result.exit_code != 0
-    assert "token is empty" in result.output
+    assert "no credentials are set" in result.output
     assert "GITHUB_OSV_TOKEN_SECRET" in result.output
     mock_maven_cls.assert_not_called()
 
 
+@patch("slan_cuan.java.publish.GitHubOsvClient")
+@patch("slan_cuan.java.publish.PulpFileClient")
 @patch("slan_cuan.java.publish.PulpMavenClient")
-def test_publish_github_token_without_repo_errors(
+def test_publish_github_credentials_without_repo_leave_github_off(
+    mock_maven_cls: Mock, mock_file_cls: Mock, mock_gh_cls: Mock, tmp_path: Path
+) -> None:
+    """Credentials with no repository (a shared Secret) turn GitHub off, not fail.
+
+    The release namespace holds the Secret for every pipeline that shares it,
+    including ones that don't publish to GitHub (2026-11-11 incident).
+    """
+    artifact_dir = create_test_artifact_dir(
+        tmp_path, include_security_metadata=True
+    )
+    _setup_pulp_mocks(mock_maven_cls, mock_file_cls, artifact_dir)
+
+    for creds, announced in (
+        (("--github-osv-token", "ghp_secret"), True),
+        (
+            ("--github-osv-app-id", "123", "--github-osv-app-private-key", "pem"),
+            True,
+        ),
+        (("--github-osv-app-id", "123"), False),  # incomplete: nothing usable
+    ):
+        result = _run_publish_with_github(
+            artifact_dir, "osv-java-backport", *creds
+        )
+        assert result.exit_code == 0, result.output
+        assert ("GitHub publication is off" in result.output) is announced
+        # Incomplete App credentials are always reported, repo or not.
+        incomplete = "credentials are incomplete" in result.output
+        assert incomplete is not announced
+    mock_gh_cls.assert_not_called()
+
+
+@patch("slan_cuan.java.publish.GitHubOsvClient")
+@patch("slan_cuan.java.publish.PulpFileClient")
+@patch("slan_cuan.java.publish.PulpMavenClient")
+def test_publish_github_app_credentials_create_token_at_push_time(
+    mock_maven_cls: Mock, mock_file_cls: Mock, mock_gh_cls: Mock, tmp_path: Path
+) -> None:
+    """With App credentials the client gets a token source, used at push."""
+    artifact_dir = create_test_artifact_dir(
+        tmp_path,
+        include_security_metadata=True,
+        osv_records=[("CVE-2026-1111", "pnc-build")],
+    )
+    _setup_pulp_mocks(mock_maven_cls, mock_file_cls, artifact_dir)
+    mock_gh = Mock()
+    mock_gh.publish.return_value = "abc123"
+    mock_gh_cls.return_value = mock_gh
+
+    with patch(
+        "slan_cuan.java.publish.installation_token", return_value="ghs_app"
+    ) as mint:
+        result = _run_publish_with_github(
+            artifact_dir,
+            "osv-java-backport",
+            "--github-osv-repo",
+            _GITHUB_OSV_REPO,
+            "--github-osv-token",
+            "ghp_secret",
+            "--github-osv-app-id",
+            "4155150",
+            "--github-osv-app-private-key",
+            "PEM",
+        )
+        assert result.exit_code == 0, result.output
+        repo, token_source = mock_gh_cls.call_args.args
+        assert repo == _GITHUB_OSV_REPO
+        assert callable(token_source)
+        mint.assert_not_called()  # the mocked client never calls it
+        assert token_source() == "ghs_app"
+        mint.assert_called_once_with("4155150", "PEM", _GITHUB_OSV_REPO)
+    assert "using the GitHub App credentials" in result.output
+
+
+def test_github_app_token_source_reports_errors_as_push_failures() -> None:
+    """A failed token request surfaces through the push error path."""
+    from slan_cuan.java.github_app import GitHubAppError
+    from slan_cuan.java.github_osv import GitHubOsvError
+    from slan_cuan.java.publish import _github_app_token_source
+
+    source = _github_app_token_source("1", "pem", _GITHUB_OSV_REPO)
+    with patch(
+        "slan_cuan.java.publish.installation_token",
+        side_effect=GitHubAppError("GitHub App 1 is not installed on x/y"),
+    ):
+        with pytest.raises(GitHubOsvError, match="not installed"):
+            source()
+
+
+@patch("slan_cuan.java.publish.PulpMavenClient")
+def test_publish_github_incomplete_app_credentials_error(
     mock_maven_cls: Mock, tmp_path: Path
 ) -> None:
-    """A token with no repository is a usage error."""
+    """An App ID without its private key (or the reverse) is a usage error."""
     artifact_dir = create_test_artifact_dir(
         tmp_path, include_security_metadata=True
     )
@@ -6245,12 +6337,14 @@ def test_publish_github_token_without_repo_errors(
     result = _run_publish_with_github(
         artifact_dir,
         "osv-java-backport",
-        "--github-osv-token",
-        "ghp_secret",
+        "--github-osv-repo",
+        _GITHUB_OSV_REPO,
+        "--github-osv-app-id",
+        "4155150",
     )
 
     assert result.exit_code != 0
-    assert "--github-osv-repo is" in result.output
+    assert "credentials are incomplete" in result.output
     mock_maven_cls.assert_not_called()
 
 

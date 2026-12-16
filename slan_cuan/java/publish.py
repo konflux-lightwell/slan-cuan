@@ -6,6 +6,7 @@ import enum
 import hashlib
 import json
 import tempfile
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
@@ -16,6 +17,7 @@ from typing import Any
 import click
 
 from slan_cuan.http import parse_custom_headers
+from slan_cuan.java.github_app import GitHubAppError, installation_token
 from slan_cuan.java.github_osv import GitHubOsvClient, GitHubOsvError
 from slan_cuan.java.osv_update import (
     OSV_CONTENT_LABEL,
@@ -820,6 +822,25 @@ def _retrieve_uploadable_metadata(
     uploadable_metadata = tuple(kept)
     skipped_metadata = tuple(dropped)
     return uploadable_metadata, skipped_metadata
+
+
+def _github_app_token_source(
+    app_id: str, private_key: str, repo: str
+) -> Callable[[], str]:
+    """Return a callable that creates a GitHub App installation token for repo.
+
+    It runs at push time (not now), so the one-hour token is fresh, and a dry
+    run never contacts GitHub. Failures surface as GitHubOsvError so the push
+    error handling reports them.
+    """
+
+    def token() -> str:
+        try:
+            return installation_token(app_id, private_key, repo)
+        except GitHubAppError as e:
+            raise GitHubOsvError(str(e), "", 0) from e
+
+    return token
 
 
 def _select_github_osv_records(
@@ -2332,6 +2353,24 @@ def _print_verbose_artifact_info(
     help="Personal access / bot token with write access to the OSV repo.",
 )
 @click.option(
+    "--github-osv-app-id",
+    envvar="SLAN_CUAN_PUBLISH_GITHUB_OSV_APP_ID",
+    type=str,
+    default=None,
+    help=(
+        "GitHub App ID for the OSV push. With --github-osv-app-private-key, "
+        "a one-hour installation token scoped to the OSV repo is created "
+        "right before the push. Takes precedence over --github-osv-token."
+    ),
+)
+@click.option(
+    "--github-osv-app-private-key",
+    envvar="SLAN_CUAN_PUBLISH_GITHUB_OSV_APP_PRIVATE_KEY",
+    type=str,
+    default=None,
+    help="PEM private key of the GitHub App (the key itself, not a path).",
+)
+@click.option(
     "--github-osv-branch",
     envvar="SLAN_CUAN_PUBLISH_GITHUB_OSV_BRANCH",
     type=str,
@@ -2374,6 +2413,8 @@ def publish(
     pulp_custom_headers: str,
     github_osv_repo: str | None,
     github_osv_token: str | None,
+    github_osv_app_id: str | None,
+    github_osv_app_private_key: str | None,
     github_osv_branch: str,
     github_osv_path: str,
 ) -> None:
@@ -2395,6 +2436,14 @@ def publish(
     github_osv_repo = github_osv_repo.strip() or None if github_osv_repo else None
     github_osv_token = (
         github_osv_token.strip() or None if github_osv_token else None
+    )
+    github_osv_app_id = (
+        github_osv_app_id.strip() or None if github_osv_app_id else None
+    )
+    github_osv_app_private_key = (
+        github_osv_app_private_key.strip() or None
+        if github_osv_app_private_key
+        else None
     )
     try:
         extract_result = _validate_load_extract_result(ctx, artifact_dir)
@@ -2445,20 +2494,46 @@ def publish(
         requires_vex_repository = _verify_requires_vex_repository(
             vex_files, pulp_vex_repository, pulp_file_repository, metadata_records
         )
-        if github_osv_repo and not github_osv_token:
+        github_osv_use_app = bool(
+            github_osv_app_id and github_osv_app_private_key
+        )
+        github_osv_has_credentials = bool(github_osv_use_app or github_osv_token)
+        github_osv_app_incomplete = bool(github_osv_app_id) != bool(
+            github_osv_app_private_key
+        )
+        if github_osv_app_incomplete and not github_osv_repo:
+            click.echo(
+                "GitHub OSV: GitHub App credentials are incomplete (need both "
+                "--github-osv-app-id and --github-osv-app-private-key; in "
+                "Tekton, the 'app-id' and 'private-key' Secret keys).",
+                err=True,
+            )
+        if github_osv_repo and github_osv_app_incomplete:
+            raise click.UsageError(
+                "GitHub App credentials are incomplete: set both "
+                "--github-osv-app-id and --github-osv-app-private-key. In "
+                "Tekton, the Secret named by GITHUB_OSV_TOKEN_SECRET needs "
+                "both 'app-id' and 'private-key' keys."
+            )
+        if github_osv_repo and not github_osv_has_credentials:
             raise click.UsageError(
                 f"GitHub OSV publication to {github_osv_repo} was requested "
-                "but the token is empty (--github-osv-token / "
-                "SLAN_CUAN_PUBLISH_GITHUB_OSV_TOKEN). In Tekton, check that "
-                "the Secret named by GITHUB_OSV_TOKEN_SECRET exists and has "
-                "a 'token' key."
+                "but no credentials are set (--github-osv-app-id with "
+                "--github-osv-app-private-key, or --github-osv-token). In "
+                "Tekton, check that the Secret named by "
+                "GITHUB_OSV_TOKEN_SECRET exists and has 'app-id' and "
+                "'private-key' keys, or a 'token' key."
             )
-        if github_osv_token and not github_osv_repo:
-            raise click.UsageError(
-                "--github-osv-token was provided but --github-osv-repo is "
-                "empty; set both to enable GitHub OSV publication."
+        if github_osv_has_credentials and not github_osv_repo:
+            # The release namespace can hold the credentials Secret for every
+            # pipeline that shares it; without a repository, publication is
+            # simply off (2026-11-11 incident).
+            click.echo(
+                "GitHub OSV: credentials are set but --github-osv-repo is "
+                "empty; GitHub publication is off.",
+                err=True,
             )
-        github_osv_enabled = bool(github_osv_repo and github_osv_token)
+        github_osv_enabled = bool(github_osv_repo and github_osv_has_credentials)
 
         expected_source = (
             _expected_source_for_repo(pulp_file_repository)
@@ -2503,7 +2578,6 @@ def publish(
             )
         elif github_osv_enabled:
             assert github_osv_repo is not None
-            assert github_osv_token is not None
             # Fail closed: only the backport stream may feed the public OSV
             # repository, and repo-name inference must positively identify it.
             if osv_files and expected_source != "pnc-build":
@@ -2515,9 +2589,25 @@ def publish(
             github_records = _select_github_osv_records(
                 osv_files, metadata_records
             )
+            gh_token: str | Callable[[], str]
+            if github_osv_use_app:
+                if github_osv_token:
+                    click.echo(
+                        "GitHub OSV: using the GitHub App credentials; "
+                        "ignoring --github-osv-token.",
+                        err=True,
+                    )
+                gh_token = _github_app_token_source(
+                    github_osv_app_id or "",
+                    github_osv_app_private_key or "",
+                    github_osv_repo,
+                )
+            else:
+                assert github_osv_token is not None
+                gh_token = github_osv_token
             gh_client = GitHubOsvClient(
                 github_osv_repo,
-                github_osv_token,
+                gh_token,
                 branch=github_osv_branch,
                 path=github_osv_path,
                 verbose=ctx.verbose,

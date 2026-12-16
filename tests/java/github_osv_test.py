@@ -316,6 +316,47 @@ def test_token_not_passed_as_argument(
     assert not any("supersecret" in arg for cmd in seen_cmds for arg in cmd)
 
 
+def test_token_source_is_called_once_at_publish_and_used_for_git(
+    origin_and_client: tuple[Path, GitHubOsvClient], tmp_path: Path
+) -> None:
+    """A callable token is resolved at publish time, reaches git via env only."""
+    origin, _ = origin_and_client
+    calls: list[int] = []
+
+    def source() -> str:
+        calls.append(1)
+        return "ghs_shortlived"
+
+    client = GitHubOsvClient("owner/lightwell-osv", source, branch="main")
+    assert calls == []  # nothing requested at construction
+    rec = tmp_path / "x_RHLW-CVE-2025-5.json"
+    rec.write_text("{}")
+
+    envs: list[str | None] = []
+    seen_cmds: list[list[str]] = []
+    real_run = subprocess.run
+
+    def recording_run(cmd, *args, **kwargs):
+        seen_cmds.append(list(cmd))
+        envs.append((kwargs.get("env") or {}).get("SLAN_CUAN_OSV_GIT_TOKEN"))
+        return real_run(cmd, *args, **kwargs)
+
+    with (
+        patch.object(
+            GitHubOsvClient,
+            "_authenticated_url",
+            new=property(lambda self: str(origin)),
+        ),
+        patch("subprocess.run", side_effect=recording_run),
+    ):
+        client.publish([rec], "msg")
+
+    assert calls == [1]
+    assert "ghs_shortlived" in envs  # handed to git through the askpass env
+    assert not any("ghs_shortlived" in arg for cmd in seen_cmds for arg in cmd)
+    assert client._redact("x ghs_shortlived y") == "x *** y"
+
+
 @pytest.mark.parametrize(
     "repo", ["lightwell-osv", "owner/name/extra", "owner/", "own er/name", ""]
 )

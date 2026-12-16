@@ -131,9 +131,10 @@ spec:
       default: ""
     - name: GITHUB_OSV_TOKEN_SECRET
       description: >-
-        Name of the Secret holding the GitHub token (key 'token') with write
-        access to GITHUB_OSV_REPO. This is the Secret's name, not the token
-        itself.
+        Name of the Secret holding the GitHub credentials for GITHUB_OSV_REPO:
+        a GitHub App (keys 'app-id' and 'private-key', preferred) or a token
+        with write access (key 'token'). When both are present the App is
+        used. This is the Secret's name, not a credential.
       type: string
       default: ""
     - name: GITHUB_OSV_BRANCH
@@ -326,6 +327,18 @@ spec:
             secretKeyRef:
               name: $(params.GITHUB_OSV_TOKEN_SECRET)
               key: token
+              optional: true
+        - name: SLAN_CUAN_PUBLISH_GITHUB_OSV_APP_ID
+          valueFrom:
+            secretKeyRef:
+              name: $(params.GITHUB_OSV_TOKEN_SECRET)
+              key: app-id
+              optional: true
+        - name: SLAN_CUAN_PUBLISH_GITHUB_OSV_APP_PRIVATE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: $(params.GITHUB_OSV_TOKEN_SECRET)
+              key: private-key
               optional: true
         - name: SLAN_CUAN_PUBLISH_PULP_USERNAME
           valueFrom:

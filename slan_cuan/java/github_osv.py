@@ -30,7 +30,7 @@ import stat
 import subprocess
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import click
@@ -94,7 +94,7 @@ class GitHubOsvClient:
     def __init__(
         self,
         repo: str,
-        token: str,
+        token: str | Callable[[], str],
         *,
         branch: str = "main",
         path: str = "",
@@ -110,7 +110,10 @@ class GitHubOsvClient:
         Args:
             repo: Repository in ``owner/name`` form (e.g.
                 ``project-lightwell/lightwell-osv``).
-            token: Personal access / bot token with write access.
+            token: Personal access / bot token with write access, or a
+                callable returning one. A callable is invoked once at the
+                start of :meth:`publish`, so a short-lived token (a GitHub
+                App installation token) is created right before the push.
             branch: Branch to commit records onto.
             path: Directory prefix inside the repository for records; empty
                 means the repository root.
@@ -133,7 +136,8 @@ class GitHubOsvClient:
                 f"GitHub OSV repository must be in 'owner/name' form, got "
                 f"{repo!r}"
             )
-        self._token = token
+        self._token_source = token if callable(token) else None
+        self._token = "" if callable(token) else token
         self.branch = branch
         self.path = path.strip().strip("/")
         self.user_name = user_name
@@ -293,6 +297,8 @@ class GitHubOsvClient:
         """
         if not files:
             return None
+        if self._token_source is not None:
+            self._token = self._token_source()
 
         with tempfile.TemporaryDirectory(prefix="slan-cuan-osv-") as tmp:
             tmp_path = Path(tmp)
