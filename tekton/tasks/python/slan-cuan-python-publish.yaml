@@ -20,13 +20,15 @@ spec:
 
     Before uploading anything, every filename is checked against the
     repository's latest version. A filename that already exists is skipped
-    only when its sha256 matches the local file; different content under
-    the same filename fails the task before any upload, so a rebuild can
-    never leave stale content staged under a green release. Set
-    ALLOW_CONTENT_REPLACE="true" only for staging/landing repositories:
-    the stale unit is then replaced in the same repository version that
-    adds the new one. After association the repository is re-read and the
-    task fails unless it holds exactly the local bytes.
+    only when its sha256 matches the local file. On a sha256 mismatch,
+    behavior is decided by CONTENT_COLLISION_POLICY: 'error' (default)
+    fails the task before any upload; 'replace' swaps the stale unit out
+    atomically in the association step; 'skip' keeps the published bytes
+    and skips this build's file (counted and reported); 'skip-transitive'
+    skips only files whose purl is in the build-index extraPurls
+    (validated ride-along closure) and fails closed on anything else.
+    After association the repository is re-read and the task fails unless
+    it holds exactly the local bytes for the files it uploaded.
 
     Each wheel and sdist is uploaded with its PEP 740 attestation, read from
     the <file>.attestation sidecar that rh-sign-python-wheels writes, so that
@@ -68,14 +70,22 @@ spec:
         password).
       type: string
       default: "rhtl-pulp-credentials-secret"
-    - name: ALLOW_CONTENT_REPLACE
+    - name: CONTENT_COLLISION_POLICY
       description: >-
-        When "true", replace a filename already in the repository whose
-        sha256 differs from the local file. Use only for staging/landing
-        repositories; published filenames are immutable. The default
-        "false" fails the task, uploading nothing, on a digest mismatch.
+        What to do when content already published to Pulp differs from this
+        build under the same filename: 'error' fails closed (default),
+        'replace' overwrites the published content with this build's bytes
+        (the stale unit is removed in the same repository version that
+        adds the new one), 'skip' keeps the published bytes and skips
+        this build's file with a warning (counted and reported).
+        'skip-transitive' skips only files whose purl is in the
+        build-index extraPurls (validated ride-along closure) and fails
+        closed on anything else. 'skip-transitive' is parsed by the
+        task's publisher; 'error'/'replace'/'skip' are common to all
+        lightwell publishers. Validated repositories should use
+        'skip-transitive'. The default is 'error' (fail closed).
       type: string
-      default: "false"
+      default: "error"
     - name: ALLOW_MISSING_ATTESTATIONS
       description: >-
         When "true", publish wheels and sdists that have no <file>.attestation
@@ -128,6 +138,11 @@ spec:
         when known) attached to each Pulp content unit.
     - name: PUBLISH_RESULT_PATH
       description: Path of the publish-result.json written next to the payload.
+    - name: ARTIFACTS_COLLISION_SKIPPED
+      description: >-
+        Number of files kept at their published bytes because of a content
+        collision (policies 'skip'/'skip-transitive'). A green task with a
+        nonzero value means drifted closure content was not re-published.
   stepTemplate:
     volumeMounts:
       - mountPath: /var/workdir
@@ -189,8 +204,8 @@ spec:
             secretKeyRef:
               name: $(params.PULP_AUTH_SECRET)
               key: password
-        - name: SLAN_CUAN_PYTHON_PUBLISH_ALLOW_CONTENT_REPLACE
-          value: $(params.ALLOW_CONTENT_REPLACE)
+        - name: SLAN_CUAN_PYTHON_PUBLISH_CONTENT_COLLISION_POLICY
+          value: $(params.CONTENT_COLLISION_POLICY)
         - name: SLAN_CUAN_PYTHON_PUBLISH_ALLOW_MISSING_ATTESTATIONS
           value: $(params.ALLOW_MISSING_ATTESTATIONS)
         - name: SLAN_CUAN_PYTHON_PUBLISH_UPLOAD_WORKERS

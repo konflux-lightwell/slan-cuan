@@ -475,7 +475,7 @@ def test_different_content_fails_before_any_upload(
     out = result.output
     assert "DIFFERENT content" in out
     assert _sha(b"new build") in out and _sha(b"stale build") in out
-    assert "--allow-content-replace is not set" in out
+    assert "content collision policy 'error'" in out
     assert _WHL in out
     # Fail-fast: even the unrelated new file was not uploaded.
     mock_up.assert_not_called()
@@ -485,14 +485,14 @@ def test_different_content_fails_before_any_upload(
 
 @patch("slan_cuan.pulp.cli.modify_python_repository")
 @patch("slan_cuan.pulp.cli.upload_python_content")
-def test_allow_content_replace_swaps_the_stale_unit_atomically(
+def test_content_collision_policy_replace_swaps_the_stale_unit_atomically(
     mock_up: Mock, mock_mod: Mock, tmp_path: Path, fake_pulp: FakePythonClient
 ) -> None:
     """Replace adds the new unit and removes the old in one modify."""
     fake_pulp.units[_WHL] = [("/content/old/", _sha(b"stale build"))]
     mock_up.side_effect = fake_pulp.stage
     files_dir = _one_wheel(tmp_path)
-    result = _publish(files_dir, "--allow-content-replace")
+    result = _publish(files_dir, "--content-collision-policy", "replace")
     assert result.exit_code == 0, result.output
     assert "Replacing 1 stale content unit(s)" in result.output
     mock_mod.assert_not_called()  # CLI add-only path is not used
@@ -505,15 +505,15 @@ def test_allow_content_replace_swaps_the_stale_unit_atomically(
 
 @patch("slan_cuan.pulp.cli.modify_python_repository")
 @patch("slan_cuan.pulp.cli.upload_python_content")
-def test_allow_content_replace_from_env(
+def test_content_collision_policy_from_env(
     mock_up: Mock, mock_mod: Mock, tmp_path: Path, fake_pulp: FakePythonClient
 ) -> None:
-    """The flag is available as SLAN_CUAN_PYTHON_PUBLISH_ALLOW_CONTENT_REPLACE."""
+    """Policy via SLAN_CUAN_PYTHON_PUBLISH_CONTENT_COLLISION_POLICY."""
     fake_pulp.units[_WHL] = [("/content/old/", _sha(b"stale build"))]
     mock_up.side_effect = fake_pulp.stage
     result = _publish(
         _one_wheel(tmp_path),
-        env={"SLAN_CUAN_PYTHON_PUBLISH_ALLOW_CONTENT_REPLACE": "true"},
+        env={"SLAN_CUAN_PYTHON_PUBLISH_CONTENT_COLLISION_POLICY": "replace"},
     )
     assert result.exit_code == 0, result.output
     assert fake_pulp.modify_calls[0][2] == ["/content/old/"]
@@ -592,7 +592,7 @@ def test_duplicate_local_filenames_with_different_content_fail(
 
 
 def test_dry_run_reports_the_mismatch_policy(tmp_path: Path) -> None:
-    """Dry-run states whether a digest mismatch fails or replaces."""
+    """Dry-run states the collision policy for a digest mismatch."""
     files_dir = _one_wheel(tmp_path)
     default = CliRunner().invoke(
         publish,
@@ -601,11 +601,29 @@ def test_dry_run_reports_the_mismatch_policy(tmp_path: Path) -> None:
     )
     replace = CliRunner().invoke(
         publish,
-        [*_BASE_ARGS, "--files-dir", str(files_dir), "--allow-content-replace"],
+        [
+            *_BASE_ARGS,
+            "--files-dir",
+            str(files_dir),
+            "--content-collision-policy",
+            "replace",
+        ],
         obj=_ctx(dry_run=True),
     )
-    assert "publish fails when sha256 differs" in default.output
-    assert "replaced when sha256 differs" in replace.output
+    skip = CliRunner().invoke(
+        publish,
+        [
+            *_BASE_ARGS,
+            "--files-dir",
+            str(files_dir),
+            "--content-collision-policy",
+            "skip",
+        ],
+        obj=_ctx(dry_run=True),
+    )
+    assert "publish fails" in default.output
+    assert "stale unit is replaced" in replace.output
+    assert "file is skipped" in skip.output
 
 
 @patch("slan_cuan.pulp.cli.modify_python_repository")
@@ -730,7 +748,9 @@ def test_replaced_wheel_is_uploaded_with_its_new_attestation(
     """Replacing content sends the new bytes' attestation."""
     fake_pulp.units[_WHL] = [("/content/old/", _sha(b"stale build"))]
     mock_up.side_effect = fake_pulp.stage
-    result = _publish(_one_wheel(tmp_path), "--allow-content-replace")
+    result = _publish(
+        _one_wheel(tmp_path), "--content-collision-policy", "replace"
+    )
     assert result.exit_code == 0, result.output
     assert json.loads(mock_up.call_args.kwargs["attestations"]) == [_ATTESTATION]
 
@@ -794,3 +814,403 @@ def test_dry_run_reports_attestation_status(tmp_path: Path) -> None:
     assert f"{_WHL} (attested)" in result.output
     assert "bare-1.0-py3-none-any.whl (no attestation)" in result.output
     assert "Files without an attestation: publish fails" in result.output
+
+
+def _roles(dirpath: Path, purls: list[str], extra: list[str]) -> None:
+    (dirpath / "publish-roles.json").write_text(
+        json.dumps({"purls": purls, "extraPurls": extra})
+    )
+
+
+def _attest_file(path: Path) -> None:
+    _attest(path)
+
+
+@patch("slan_cuan.pulp.cli.modify_python_repository")
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_skip_policy_skips_any_conflicted_file_and_keeps_published(
+    mock_up: Mock, mock_mod: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """`skip` tolerates the mismatch on the primary artifact too."""
+    fake_pulp.units[_WHL] = [("/content/old/", _sha(b"stale build"))]
+    mock_up.side_effect = fake_pulp.stage
+    mock_mod.side_effect = fake_pulp.associate
+    files_dir = _one_wheel(tmp_path)
+    (files_dir / "other-2.0-py3-none-any.whl").write_bytes(b"fresh")
+    _attest(files_dir / "other-2.0-py3-none-any.whl")
+
+    result = _publish(files_dir, "--content-collision-policy", "skip")
+
+    assert result.exit_code == 0, result.output
+    assert "Skipped - collision" in result.output
+    assert mock_up.call_count == 1  # only the unrelated new file uploads
+    assert fake_pulp.units[_WHL] == [("/content/old/", _sha(b"stale build"))]
+    assert fake_pulp.modify_calls[0][2] == []  # no removals
+    data = json.loads((files_dir / "publish-result.json").read_text())
+    assert data["artifacts_collision_skipped"] == 1
+
+
+@patch("slan_cuan.pulp.cli.modify_python_repository")
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_skip_transitive_skips_only_extra_purls_conflicts(
+    mock_up: Mock, mock_mod: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """Ride-along closure conflicts are tolerated, primary conflicts are not."""
+    fake_pulp.units["closure-1.0-py3-none-any.whl"] = [
+        ("/content/old/", _sha(b"old closure")),
+    ]
+    mock_up.side_effect = fake_pulp.stage
+    mock_mod.side_effect = fake_pulp.associate
+    files_dir = _one_wheel(tmp_path)  # primary, fresh bytes
+    (files_dir / "closure-1.0-py3-none-any.whl").write_bytes(b"new closure")
+    _attest(files_dir / "closure-1.0-py3-none-any.whl")
+    _roles(
+        files_dir,
+        ["pkg:pypi/newbuild@1.0"],
+        ["pkg:pypi/closure@1.0"],
+    )
+
+    result = _publish(files_dir, "--content-collision-policy", "skip-transitive")
+
+    assert result.exit_code == 0, result.output
+    assert "Skipped - collision" in result.output
+    assert "closure-1.0-py3-none-any.whl" in result.output
+    # the primary was uploaded; the closure was NOT re-uploaded
+    assert mock_up.call_count == 1
+    assert mock_up.call_args[0][0].name != "closure-1.0-py3-none-any.whl"
+    data = json.loads((files_dir / "publish-result.json").read_text())
+    assert data["artifacts_collision_skipped"] == 1
+    # published repo content for the closure is unchanged
+    assert fake_pulp.units["closure-1.0-py3-none-any.whl"] == [
+        ("/content/old/", _sha(b"old closure")),
+    ]
+
+
+@patch("slan_cuan.pulp.cli.modify_python_repository")
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_skip_transitive_fails_closed_on_primary_conflict(
+    mock_up: Mock, mock_mod: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """A conflict outside extraPurls aborts the publish before any upload."""
+    fake_pulp.units[_WHL] = [("/content/old/", _sha(b"stale build"))]
+    files_dir = _one_wheel(tmp_path)
+    _roles(files_dir, ["pkg:pypi/other@1.0"], ["pkg:pypi/closure@1.0"])
+
+    result = _publish(files_dir, "--content-collision-policy", "skip-transitive")
+
+    assert result.exit_code != 0
+    assert _WHL in result.output
+    assert "skip-transitive" in result.output
+    mock_up.assert_not_called()
+    mock_mod.assert_not_called()
+    assert not (files_dir / "publish-result.json").exists()
+
+
+@patch("slan_cuan.pulp.cli.modify_python_repository")
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_skip_transitive_requires_roles_file(
+    mock_up: Mock, mock_mod: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """Missing publish-roles.json fails closed before any upload."""
+    fake_pulp.units[_WHL] = [("/content/old/", _sha(b"stale build"))]
+    files_dir = _one_wheel(tmp_path)
+    # no roles written
+
+    result = _publish(files_dir, "--content-collision-policy", "skip-transitive")
+
+    assert result.exit_code != 0
+    assert "publish-roles.json" in result.output
+    mock_up.assert_not_called()
+    mock_mod.assert_not_called()
+
+
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_unsupported_collision_policy_value_is_rejected(
+    mock_up: Mock, tmp_path: Path
+) -> None:
+    """An unknown collision policy value exits non-zero before doing work."""
+    files_dir = _one_wheel(tmp_path)
+    result = _publish(files_dir, "--content-collision-policy", "bogus")
+    assert result.exit_code != 0
+    assert "bogus" in result.output
+    mock_up.assert_not_called()
+
+
+@patch("slan_cuan.pulp.cli.modify_python_repository")
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_skip_transitive_skips_conflicted_extra_purl_zip_sdist(
+    mock_up: Mock, mock_mod: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """A conflicted .zip closure sdist is skipped under skip-transitive."""
+    fake_pulp.units["closure-1.0.zip"] = [("/content/old/", _sha(b"old"))]
+    mock_up.side_effect = fake_pulp.stage
+    mock_mod.side_effect = fake_pulp.associate
+    files_dir = _one_wheel(tmp_path)  # fresh primary, uploads fine
+    (files_dir / "closure-1.0.zip").write_bytes(b"new closure")
+    _attest(files_dir / "closure-1.0.zip")
+    _roles(files_dir, ["pkg:pypi/newbuild@1.0"], ["pkg:pypi/closure@1.0"])
+
+    result = _publish(files_dir, "--content-collision-policy", "skip-transitive")
+
+    assert result.exit_code == 0, result.output
+    assert "closure-1.0.zip" in result.output
+    data = json.loads((files_dir / "publish-result.json").read_text())
+    assert data["artifacts_collision_skipped"] == 1
+    assert fake_pulp.units["closure-1.0.zip"] == [("/content/old/", _sha(b"old"))]
+
+
+@patch("slan_cuan.pulp.cli.modify_python_repository")
+@patch("slan_cuan.pulp.cli.upload_python_content")
+@pytest.mark.parametrize("suffix", [".tar.bz2", ".tar.xz", ".zip"])
+def test_skip_transitive_covers_all_sdist_suffixes(
+    mock_up: Mock,
+    mock_mod: Mock,
+    tmp_path: Path,
+    fake_pulp: FakePythonClient,
+    suffix: str,
+) -> None:
+    """Every is_distribution_filename source-archive suffix matches candidates."""
+    name = f"closure-1.0{suffix}"
+    fake_pulp.units[name] = [("/content/old/", _sha(b"old"))]
+    mock_up.side_effect = fake_pulp.stage
+    mock_mod.side_effect = fake_pulp.associate
+    files_dir = _one_wheel(tmp_path)
+    (files_dir / name).write_bytes(b"new closure")
+    _attest(files_dir / name)
+    _roles(files_dir, ["pkg:pypi/newbuild@1.0"], ["pkg:pypi/closure@1.0"])
+
+    result = _publish(files_dir, "--content-collision-policy", "skip-transitive")
+
+    assert result.exit_code == 0, result.output
+    data = json.loads((files_dir / "publish-result.json").read_text())
+    assert data["artifacts_collision_skipped"] == 1
+
+
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_skip_transitive_purls_win_over_extra_purls(
+    mock_up: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """A file matching both purls and extraPurls is treated as primary."""
+    fake_pulp.units["closure-1.0-py3-none-any.whl"] = [
+        ("/content/old/", _sha(b"old closure")),
+    ]
+    files_dir = _one_wheel(tmp_path)
+    (files_dir / "closure-1.0-py3-none-any.whl").write_bytes(b"new closure")
+    _attest(files_dir / "closure-1.0-py3-none-any.whl")
+    _roles(
+        files_dir,
+        ["pkg:pypi/closure@1.0"],
+        ["pkg:pypi/closure@1.0"],
+    )
+
+    result = _publish(files_dir, "--content-collision-policy", "skip-transitive")
+
+    assert result.exit_code != 0
+    assert "closure-1.0-py3-none-any.whl" in result.output
+    assert "project coordinates" in result.output
+    mock_up.assert_not_called()
+
+
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_skip_transitive_empty_purls_fail_closed(
+    mock_up: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """No usable primary candidates: extraPurls conflicts fail closed."""
+    fake_pulp.units["closure-1.0-py3-none-any.whl"] = [
+        ("/content/old/", _sha(b"old closure")),
+    ]
+    files_dir = _one_wheel(tmp_path)
+    (files_dir / "closure-1.0-py3-none-any.whl").write_bytes(b"new closure")
+    _attest(files_dir / "closure-1.0-py3-none-any.whl")
+    _roles(files_dir, [], ["pkg:pypi/closure@1.0"])
+
+    result = _publish(files_dir, "--content-collision-policy", "skip-transitive")
+
+    assert result.exit_code != 0
+    assert "no usable filename match" in result.output
+    mock_up.assert_not_called()
+
+
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_multiple_pulp_rows_with_identical_match_are_skipped(
+    mock_up: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """An identical unit among duplicates still counts as identical content."""
+    fake_pulp.units[_WHL] = [
+        ("/content/new/", _sha(b"new build")),
+        ("/content/old/", _sha(b"stale build")),
+    ]
+    result = _publish(_one_wheel(tmp_path))
+    assert result.exit_code == 0, result.output
+    assert "identical" in result.output
+    mock_up.assert_not_called()
+
+
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_multiple_nonidentical_rows_fail_closed(
+    mock_up: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """No local match and several stale units fail closed."""
+    fake_pulp.units[_WHL] = [
+        ("/content/a/", _sha(b"old a")),
+        ("/content/b/", _sha(b"old b")),
+    ]
+    result = _publish(_one_wheel(tmp_path))
+    assert result.exit_code != 0
+    assert "multiple content units" in result.output
+    mock_up.assert_not_called()
+
+
+@patch("slan_cuan.pulp.cli.modify_python_repository")
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_multiple_nonidentical_rows_with_replace_upload_after_removing_all(
+    mock_up: Mock, mock_mod: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """Replace removes every stale unit, then uploads the new one."""
+    fake_pulp.units[_WHL] = [
+        ("/content/a/", _sha(b"old a")),
+        ("/content/b/", _sha(b"old b")),
+    ]
+    mock_up.side_effect = fake_pulp.stage
+    result = _publish(
+        _one_wheel(tmp_path), "--content-collision-policy", "replace"
+    )
+    assert result.exit_code == 0, result.output
+    assert sorted(fake_pulp.modify_calls[0][2]) == ["/content/a/", "/content/b/"]
+    assert len(fake_pulp.units[_WHL]) == 1
+    assert fake_pulp.units[_WHL][0][0] == "/content/new/pkg-1.0-py3-none-any.whl/"
+
+
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_multiple_nonidentical_rows_with_skip_fail_closed(
+    mock_up: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """Skip cannot pick between divergent duplicates."""
+    fake_pulp.units[_WHL] = [
+        ("/content/a/", _sha(b"old a")),
+        ("/content/b/", _sha(b"old b")),
+    ]
+    result = _publish(_one_wheel(tmp_path), "--content-collision-policy", "skip")
+    assert result.exit_code != 0
+    assert "multiple content units" in result.output
+    mock_up.assert_not_called()
+
+
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_unmappable_extra_purl_fails_closed_with_warning(
+    mock_up: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """A glob-like version in extraPurls yields no candidates: fail closed."""
+    fake_pulp.units["closure-2.1.tar.gz"] = [("/content/old/", _sha(b"old"))]
+    files_dir = _one_wheel(tmp_path)
+    (files_dir / "closure-2.1.tar.gz").write_bytes(b"new closure")
+    _attest(files_dir / "closure-2.1.tar.gz")
+    _roles(files_dir, ["pkg:pypi/newbuild@1.0"], ["pkg:pypi/closure@%2A"])
+
+    result = _publish(files_dir, "--content-collision-policy", "skip-transitive")
+
+    assert result.exit_code != 0
+    assert "pkg:pypi/closure@%2A" in result.output
+    mock_up.assert_not_called()
+
+
+@patch("slan_cuan.pulp.cli.modify_python_repository")
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_collision_skip_count_is_written_as_tekton_result(
+    mock_up: Mock, mock_mod: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """The ARTIFACTS_COLLISION_SKIPPED result reflects the skipped conflicts."""
+    fake_pulp.units["closure-1.0-py3-none-any.whl"] = [
+        ("/content/old/", _sha(b"old closure")),
+    ]
+    mock_up.side_effect = fake_pulp.stage
+    mock_mod.side_effect = fake_pulp.associate
+    files_dir = _one_wheel(tmp_path)
+    (files_dir / "closure-1.0-py3-none-any.whl").write_bytes(b"new closure")
+    _attest(files_dir / "closure-1.0-py3-none-any.whl")
+    _roles(files_dir, ["pkg:pypi/newbuild@1.0"], ["pkg:pypi/closure@1.0"])
+    results_dir = tmp_path / "results"
+
+    result = CliRunner().invoke(
+        publish,
+        [
+            *_BASE_ARGS,
+            "--files-dir",
+            str(files_dir),
+            "--content-collision-policy",
+            "skip-transitive",
+        ],
+        obj=_ctx(tekton_results_dir=results_dir),
+    )
+
+    assert result.exit_code == 0, result.output
+    assert (results_dir / "ARTIFACTS_COLLISION_SKIPPED").read_text() == "1"
+
+
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_skip_transitive_multiple_pulp_rows_fail_closed(
+    mock_up: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """Ambiguity fails closed before the ride-along exemption is considered."""
+    fake_pulp.units["closure-1.0-py3-none-any.whl"] = [
+        ("/content/a/", _sha(b"a")),
+        ("/content/b/", _sha(b"b")),
+    ]
+    files_dir = _one_wheel(tmp_path)
+    (files_dir / "closure-1.0-py3-none-any.whl").write_bytes(b"new closure")
+    _attest(files_dir / "closure-1.0-py3-none-any.whl")
+    _roles(files_dir, ["pkg:pypi/newbuild@1.0"], ["pkg:pypi/closure@1.0"])
+
+    result = _publish(files_dir, "--content-collision-policy", "skip-transitive")
+
+    assert result.exit_code != 0
+    assert "multiple content units" in result.output
+    mock_up.assert_not_called()
+
+
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_pep440_equivalent_extra_purl_cannot_skip_primary(
+    mock_up: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """Spelling variants of one version (1.0-1 vs 1.0.post1) fail closed."""
+    fake_pulp.units["demo-1.0.post1-py3-none-any.whl"] = [
+        ("/content/old/", _sha(b"old primary")),
+    ]
+    files_dir = _one_wheel(tmp_path)
+    (files_dir / "demo-1.0.post1-py3-none-any.whl").write_bytes(b"new primary")
+    _attest(files_dir / "demo-1.0.post1-py3-none-any.whl")
+    _roles(
+        files_dir,
+        ["pkg:pypi/demo@1.0-1"],
+        ["pkg:pypi/demo@1.0.post1"],
+    )
+
+    result = _publish(files_dir, "--content-collision-policy", "skip-transitive")
+
+    assert result.exit_code != 0
+    assert "demo-1.0.post1-py3-none-any.whl" in result.output
+    mock_up.assert_not_called()
+
+
+@patch("slan_cuan.pulp.cli.upload_python_content")
+def test_pep440_same_version_primary_extra_overlap_forbids_skip(
+    mock_up: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+) -> None:
+    """1.0 and 1.0.0 are the same version; any overlap disables the exemption."""
+    fake_pulp.units["demo-1.0.0-py3-none-any.whl"] = [
+        ("/content/old/", _sha(b"old primary")),
+    ]
+    files_dir = _one_wheel(tmp_path)
+    (files_dir / "demo-1.0.0-py3-none-any.whl").write_bytes(b"new primary")
+    _attest(files_dir / "demo-1.0.0-py3-none-any.whl")
+    _roles(
+        files_dir,
+        ["pkg:pypi/demo@1.0"],
+        ["pkg:pypi/demo@1.0.0"],
+    )
+
+    result = _publish(files_dir, "--content-collision-policy", "skip-transitive")
+
+    assert result.exit_code != 0
+    assert "demo-1.0.0-py3-none-any.whl" in result.output
+    mock_up.assert_not_called()

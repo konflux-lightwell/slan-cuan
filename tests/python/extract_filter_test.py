@@ -300,6 +300,50 @@ class TestExtractFilterCommand:
     @patch(_LOAD)
     @patch(_RUN)
     @patch(_PULL)
+    def test_extract_filter_writes_publish_roles(
+        self,
+        mock_pull: MagicMock,
+        mock_run: MagicMock,
+        mock_load: MagicMock,
+        runner: CliRunner,
+        tmp_path: Path,
+    ) -> None:
+        """publish-roles.json carries purls and extraPurls verbatim."""
+        self._wire(mock_pull, mock_run, mock_load, {})
+        mock_load.return_value = (
+            {
+                "purls": ["pkg:pypi/Flask@2.0.1"],
+                "extraPurls": ["pkg:pypi/Werkzeug@3.0.1"],
+            },
+            "sha256:cafe",
+        )
+        snapshot = _make_snapshot(tmp_path, [IMAGE])
+
+        res = runner.invoke(
+            main,
+            [
+                "python",
+                "extract-filter",
+                "--snapshot-path",
+                str(snapshot),
+                "--files-dir",
+                str(tmp_path / "files"),
+                "--publish-all",
+            ],
+        )
+
+        assert res.exit_code == 0, res.output
+        roles = json.loads(
+            (tmp_path / "files" / "publish-roles.json").read_text()
+        )
+        assert roles == {
+            "purls": ["pkg:pypi/Flask@2.0.1"],
+            "extraPurls": ["pkg:pypi/Werkzeug@3.0.1"],
+        }
+
+    @patch(_LOAD)
+    @patch(_RUN)
+    @patch(_PULL)
     def test_multiple_component_images_fail_closed(
         self,
         mock_pull: MagicMock,

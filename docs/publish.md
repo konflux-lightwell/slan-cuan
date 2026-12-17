@@ -448,19 +448,47 @@ With `--dry-run`, loads the extract result and discovers artifacts but does not 
 `slan-cuan python publish` checks every distribution filename against the
 target repository's latest version before uploading anything:
 
-- Same filename, **same sha256**: skipped (idempotent re-publication).
-- Same filename, **different sha256**: the publish fails before any upload,
-  listing both digests, because a rebuild must never leave stale content
-  staged under a green run.
-- `--allow-content-replace` (`SLAN_CUAN_PYTHON_PUBLISH_ALLOW_CONTENT_REPLACE`)
-  replaces the stale unit instead: the new unit is added and the old one
-  removed in a single repository version. Use it only for staging/landing
-  repositories; published filenames are immutable. Older repository
-  versions keep referencing the replaced unit.
+- Same filename, **same sha256**: skipped (idempotent re-publication), regardless of policy.
+- Same filename, **different sha256**: behavior is decided by
+  `--content-collision-policy` (`SLAN_CUAN_PYTHON_PUBLISH_CONTENT_COLLISION_POLICY`).
+  The values are shared across all lightwell publishers:
+
+  | Policy | Behavior on digest mismatch | Supported by |
+  |--------|-----------------------------|--------------|
+  | `error` (default) | Publish fails before any upload, listing both digests | all |
+  | `replace` | Stale unit is removed; the new unit is added in a single repository version | all |
+  | `skip` | Keep the published bytes, skip this build's file with a warning, count it (`artifacts_collision_skipped`) | all |
+  | `skip-transitive` | Like `skip`, but **only** for files whose purl is in the build-index `extraPurls` (the frozen ride-along closure used by validated builds); any primary/produced/unknown mismatch fails closed | Python only |
+
+The same policy names are exposed by all lightwell publishers, but their
+transaction semantics differ (atomicity claims below are for Python only):
+the Python publisher plans the whole batch before mutating anything, so its
+"fails closed before any upload" and "single repository version" guarantees
+hold for the batch. The npm shell uploader and the JavaScript publisher
+decide per file, so a mismatch discovered late in a batch can leave earlier
+files uploaded (a later per-file failure still fails the task); and the npm
+replace path removes the old unit before re-uploading the new bytes.
+
+- `skip-transitive` is meant for the validated stream. It tolerates byte drift
+  in the prebuilt cache closure while still failing closed if the primary
+  package (or a produced companion) no longer matches what's published.
+- The roles (`purls` / `extraPurls`) come from the `publish-roles.json`
+  file that `slan-cuan-extract-filter` writes next to the payload directory;
+  the task must have that file present for `skip-transitive` to load. Missing
+  or malformed roles: fail closed (nothing uploaded).
+- `replace` is for staging/landing repositories. Published filenames are
+  immutable in production repositories. Older repository versions keep
+  referencing the replaced unit.
+- Conflict specificity: a conflicted file whose filename matches both
+  `purls` and `extraPurls` candidates is treated as primary (fails closed
+  under `skip-transitive`); purls win over extraPurls. Any overlap is
+  logged as a warning at planning time.
 
 After association the repository is re-read, and the publish fails unless
-exactly one unit per filename exists with the local sha256. Two local files
-with the same basename but different content are rejected up front.
+exactly one unit per uploaded filename exists with the local sha256. Files
+skipped under `skip`/`skip-transitive` are excluded from this check: they
+keep the published bytes. Two local files with the same basename but
+different content are rejected up front.
 
 ## Python Publish: Attestations
 
@@ -485,7 +513,7 @@ uploaded. The sidecar itself is never uploaded as a content unit.
 - A file skipped as identical to existing content is not re-uploaded, so
   nothing is attached to it: it keeps whatever provenance it already has,
   and a skipped file needs no sidecar.
-- A replaced file (`--allow-content-replace`) is uploaded with the new
+- A replaced file (collision policy `replace`) is uploaded with the new
   bytes' attestation.
 
 Not yet verified against a real Pulp: how an attestation on an orphan upload

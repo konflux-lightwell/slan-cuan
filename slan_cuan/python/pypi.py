@@ -10,19 +10,44 @@ module and the engine dispatches on the build-index ``ecosystem`` field.
 
 from __future__ import annotations
 
-import fnmatch
 import re
 
 from packageurl import PackageURL
+from packaging.utils import parse_wheel_filename
+from packaging.version import InvalidVersion, Version
 
 _SIDECAR_SUFFIXES = (".sha256", ".sha512", ".sha1", ".md5", ".asc", ".sig")
 
+# Versions accepted for filename candidate generation. Anything outside
+# this charset (fnmatch metacharacters, slashes, whitespace) would let a
+# malformed build-index entry widen the candidate match, so unmappable
+# coordinates simply yield no patterns and every consumer fails closed.
+_VERSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+!-]{0,63}")
+
+# PyPI project-name grammar (PEP 508): alnum start/end with alnum/._-
+# inside. fnmatch metacharacters anywhere in a decoded name would widen
+# the candidate match onto unrelated projects.
+_NAME_RE = re.compile(r"[A-Za-z0-9]([A-Za-z0-9._-]{0,213}[A-Za-z0-9])?")
+
+_WHEEL_SUFFIX = ".whl"
+
+# Every filename shaped like a Python distribution artifact. This is the
+# single source of truth: ``is_distribution_filename`` filters on it and
+# ``matches_distribution_filename`` strips these suffixes when parsing, so
+# the two can never drift apart.
 _DIST_FILENAME_SUFFIXES = (
-    ".whl",
+    _WHEEL_SUFFIX,
     ".tar.gz",
+    ".tgz",
     ".tar.bz2",
     ".tar.xz",
     ".zip",
+)
+
+# Source-archive suffixes (everything except wheels) drive sdist filename
+# candidates.
+_SDIST_FILENAME_SUFFIXES = tuple(
+    suffix for suffix in _DIST_FILENAME_SUFFIXES if suffix != _WHEEL_SUFFIX
 )
 
 
@@ -83,49 +108,87 @@ def is_distribution_filename(filename: str) -> bool:
     return base.endswith(_DIST_FILENAME_SUFFIXES)
 
 
-def get_purl_candidate_patterns(purl_str: str) -> set[str]:
-    """Generate expected filename patterns for a PyPI PURL.
+def purl_is_supported(purl_str: str) -> bool:
+    """Return True if the purl carries validated PyPI coordinates."""
+    coord = parse_pypi_purl(purl_str)
+    if not coord:
+        return False
+    purl_name, _canonical_name, version = coord
+    if not _VERSION_RE.fullmatch(version):
+        return False
+    if not _NAME_RE.fullmatch(purl_name):
+        return False
+    try:
+        Version(version)
+    except InvalidVersion:
+        return False
+    return True
 
-    Derives candidate artifact filenames from PURL coordinates:
-    - Wheel: name with '-' -> '_' (PEP 503-ish), version with runs of
-      non-alphanumeric chars escaped to '_', preserving dots and the '+'
-      separator in local versions:
-      '{name}-{version}-py3-none-any.whl' plus '{name}-{version}-*.whl' glob.
-    - Sdist: '{name}-{version}.tar.gz' (PURL name, hyphen-canonicalized,
-      and underscore name variants -- dotted PyPI project names such as
-      zope.interface keep the dot in their sdist filenames, and the PURL
-      name preserves it while canonicalization collapses it).
+
+def _matches_wheel(filename: str, canonical_name: str, version: str) -> bool:
+    """Return True if *filename* is a wheel built for name@version."""
+    try:
+        dist, ver, _build, _tags = parse_wheel_filename(filename)
+    except ValueError:
+        return False
+    return canonicalize_name(dist) == canonical_name and Version(
+        str(ver)
+    ) == Version(version)
+
+
+def _matches_sdist(filename: str, canonical_name: str, version: str) -> bool:
+    """Return True if *filename* is an sdist built for name@version.
+
+    Strips a known source-archive suffix, then splits ``name-version`` at
+    every dash and compares coordinates with PEP 440 equality, so spelling
+    variants of the same version match (``1.0rev1`` == ``1.0.post1``) in
+    both directions.
+    """
+    suffix = next(
+        (
+            candidate
+            for candidate in _SDIST_FILENAME_SUFFIXES
+            if filename.endswith(candidate)
+        ),
+        None,
+    )
+    if suffix is None:
+        return False
+    core = filename[: -len(suffix)]
+    want = Version(version)
+    # Split the filename at every dash and collect the distinct coordinate
+    # interpretations it could represent. A filename like widget-1-2.tar.gz
+    # is ambiguous (widget @ 1.post2 or widget-1 @ 2); matching anything
+    # would let one scoped release retain another project's artifact, so
+    # ambiguity is rejected outright.
+    interpretations: set[tuple[str, Version]] = set()
+    for match in re.finditer(r"-", core):
+        name_part, version_part = core[: match.start()], core[match.start() + 1 :]
+        try:
+            parsed = Version(version_part)
+        except InvalidVersion:
+            continue
+        interpretations.add((canonicalize_name(name_part), parsed))
+    if len(interpretations) != 1:
+        return False
+    (name, version_obj) = next(iter(interpretations))
+    return name == canonical_name and version_obj == want
+
+
+def matches_distribution_filename(filename: str, purl_str: str) -> bool:
+    """Return True if *filename* is a distribution built for the purl coordinate.
+
+    Works for wheels and for every source-archive suffix in
+    ``_SDIST_FILENAME_SUFFIXES``; invalid coordinates and non-distribution
+    filenames never match.
     """
     coord = parse_pypi_purl(purl_str)
     if not coord:
-        return set()
-
-    purl_name, canonical_name, version = coord
-    wheel_name = canonical_name.replace("-", "_")
-    wheel_version = re.sub(r"[^\w.+]+", "_", version)
-
-    sdist_name_hyphen = canonical_name
-    sdist_name_underscore = wheel_name
-
-    patterns = {
-        f"{wheel_name}-{wheel_version}-py3-none-any.whl",
-        f"{wheel_name}-{wheel_version}-*.whl",
-        f"{purl_name}-{version}.tar.gz",
-        f"{sdist_name_hyphen}-{version}.tar.gz",
-        f"{sdist_name_underscore}-{version}.tar.gz",
-    }
-    return patterns
-
-
-def matches_any_candidate(filename: str, candidates: set[str]) -> bool:
-    """Check if filename matches any candidate pattern case-insensitively."""
-    base_name = get_base_artifact_filename(filename).lower()
-    for pattern in candidates:
-        pat_lower = pattern.lower()
-        if "*" in pat_lower:
-            if fnmatch.fnmatchcase(base_name, pat_lower):
-                return True
-        else:
-            if base_name == pat_lower:
-                return True
-    return False
+        return False
+    _purl_name, canonical_name, version = coord
+    if not purl_is_supported(purl_str):
+        return False
+    base = get_base_artifact_filename(filename).lower()
+    if base.endswith(_WHEEL_SUFFIX):
+        return _matches_wheel(base, canonical_name, version)
+    return _matches_sdist(base, canonical_name, version)
