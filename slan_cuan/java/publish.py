@@ -35,10 +35,11 @@ from slan_cuan.models import (
     PublishResult,
 )
 from slan_cuan.pulp import (
-    COLLISION_POLICIES,
     COLLISION_POLICY_ERROR,
     COLLISION_POLICY_REPLACE,
     COLLISION_POLICY_SKIP,
+    COLLISION_POLICY_SKIP_TRANSITIVE,
+    JAVA_COLLISION_POLICIES,
     TASK_POLL_TIMEOUT_SECONDS,
     ContentUnit,
     PulpConfig,
@@ -46,6 +47,7 @@ from slan_cuan.pulp import (
     PulpFileClient,
     PulpMavenClient,
 )
+from slan_cuan.pulp.policy import SupportedCollisionPolicy
 from slan_cuan.utils import compute_checksum, safe_json_load, write_tekton_result
 
 _DEFAULT_SUPPLIER = {"name": "Red Hat Lightwell"}
@@ -1254,10 +1256,14 @@ def _triage_existing_artifacts(
             cannot be resolved, or when multiple units exist for the
             same coordinates and filename.
         ValueError: If *content_collision_policy* is not one of
-            :data:`COLLISION_POLICIES`.
+            :data:`JAVA_COLLISION_POLICIES`.
 
     """
-    if content_collision_policy not in COLLISION_POLICIES:
+    if content_collision_policy not in JAVA_COLLISION_POLICIES:
+        if content_collision_policy == COLLISION_POLICY_SKIP_TRANSITIVE:
+            raise ValueError(
+                "'skip-transitive' is only supported by the Python publisher"
+            )
         raise ValueError(
             f"Invalid content collision policy: {content_collision_policy!r}"
         )
@@ -1841,7 +1847,11 @@ def _print_dry_run(
         f"{len(build.artifacts)} artifact(s) "
         f"to {pulp_url}"
     )
-    if content_collision_policy not in COLLISION_POLICIES:
+    if content_collision_policy not in JAVA_COLLISION_POLICIES:
+        if content_collision_policy == COLLISION_POLICY_SKIP_TRANSITIVE:
+            raise ValueError(
+                "'skip-transitive' is only supported by the Python publisher"
+            )
         raise ValueError(
             f"Invalid content collision policy: {content_collision_policy!r}"
         )
@@ -2273,7 +2283,7 @@ def _print_verbose_artifact_info(
 @click.option(
     "--content-collision-policy",
     envvar="SLAN_CUAN_PUBLISH_CONTENT_COLLISION_POLICY",
-    type=click.Choice(COLLISION_POLICIES),
+    type=SupportedCollisionPolicy(JAVA_COLLISION_POLICIES),
     default=COLLISION_POLICY_ERROR,
     show_default=True,
     help=(

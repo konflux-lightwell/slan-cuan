@@ -186,7 +186,7 @@ class TestUploadCommand:
     def test_upload_replaces_mismatched_package_when_allowed(
         self, runner: CliRunner, tmp_path: Path, mocks: SimpleNamespace
     ) -> None:
-        """A digest mismatch with --allow-content-replace replaces content.
+        """A digest mismatch with policy=replace replaces the content.
 
         Verifies the replace runs before the re-upload and repository add.
         """
@@ -207,7 +207,8 @@ class TestUploadCommand:
                 *_BASE_ARGS,
                 "--files-dir",
                 str(files_dir),
-                "--allow-content-replace",
+                "--content-collision-policy",
+                "replace",
             ],
         )
 
@@ -264,7 +265,8 @@ class TestUploadCommand:
                 *_BASE_ARGS,
                 "--files-dir",
                 str(files_dir),
-                "--allow-content-replace",
+                "--content-collision-policy",
+                "replace",
             ],
         )
 
@@ -278,7 +280,7 @@ class TestUploadCommand:
     def test_upload_fails_mismatched_package_when_replace_not_allowed(
         self, runner: CliRunner, tmp_path: Path, mocks: SimpleNamespace
     ) -> None:
-        """A digest mismatch without --allow-content-replace fails the file."""
+        """A digest mismatch without --content-collision-policy fails the file."""
         files_dir = tmp_path / "files"
         _touch_tgz(files_dir, "pkg-1.0.0.tgz")
         mocks.read_metadata.return_value = ("pkg", "1.0.0")
@@ -901,7 +903,7 @@ class TestArtifactDetailFallback:
     ) -> None:
         """A PulpError from get_artifact_sha256 fails just that one file.
 
-        Even with --allow-content-replace, a malformed artifact response
+        Even with policy replace, a malformed artifact response
         (no/null sha256) must never be treated as a digest mismatch that
         triggers the destructive replace path; the rest of the batch still
         proceeds.
@@ -940,7 +942,8 @@ class TestArtifactDetailFallback:
                 *_BASE_ARGS,
                 "--files-dir",
                 str(files_dir),
-                "--allow-content-replace",
+                "--content-collision-policy",
+                "replace",
             ],
         )
 
@@ -1046,7 +1049,8 @@ class TestUploadDryRun:
                 *_BASE_ARGS,
                 "--files-dir",
                 str(files_dir),
-                "--allow-content-replace",
+                "--content-collision-policy",
+                "replace",
                 "--attestation-image-prefix",
                 "quay.io/org/att",
                 "--sbom-repository-url",
@@ -1059,7 +1063,7 @@ class TestUploadDryRun:
         assert str(sidecar) in result.output
         assert "quay.io/org/att" in result.output
         assert "repository_url=https://npm.registry.redhat.com" in result.output
-        assert "--allow-content-replace" in result.output
+        assert "--content-collision-policy" in result.output
         mocks.client_cls.assert_not_called()
         mocks.resolve_repo.assert_not_called()
         mocks.resolve_file_repo.assert_not_called()
@@ -1067,3 +1071,71 @@ class TestUploadDryRun:
         mocks.publish_attestation.assert_not_called()
         mocks.read_metadata.assert_not_called()
         assert mocks.client.method_calls == []
+
+
+class TestMalformedRemoteDigest:
+    """A malformed remote digest must not authorize skip or replace."""
+
+    def test_malformed_remote_digest_fails_file(
+        self, runner: CliRunner, tmp_path: Path, mocks: SimpleNamespace
+    ) -> None:
+        """A lookup failure marks the file failed; no replace, no skip."""
+        from slan_cuan.pulp.exceptions import PulpError
+
+        files_dir = tmp_path / "files"
+        _touch_tgz(files_dir, "pkg-1.0.0.tgz")
+        mocks.read_metadata.return_value = ("pkg", "1.0.0")
+        mocks.client.find_by_name_version.return_value = {
+            "pulp_href": "/api/v3/content/npm/packages/existing/",
+            "artifact": "/api/v3/artifacts/abc/",
+        }
+        mocks.client.get_artifact_sha256.side_effect = PulpError(
+            "no usable sha256", status_code=0, response_body="{}"
+        )
+        mocks.checksum.return_value = "localsha"
+
+        result = runner.invoke(
+            main,
+            [
+                *_BASE_ARGS,
+                "--files-dir",
+                str(files_dir),
+                "--content-collision-policy",
+                "replace",
+            ],
+        )
+
+        assert result.exit_code != 0
+        mocks.client.replace_content_units.assert_not_called()
+
+
+class TestPolicyFromEnv:
+    """The Tekton-exported env var drives the policy without the flag."""
+
+    def test_replace_policy_from_env(
+        self, runner: CliRunner, tmp_path: Path, mocks: SimpleNamespace
+    ) -> None:
+        """Env var alone selects replace without the CLI flag."""
+        files_dir = tmp_path / "files"
+        _touch_tgz(files_dir, "pkg-1.0.0.tgz")
+        mocks.read_metadata.return_value = ("pkg", "1.0.0")
+        existing_href = "/api/v3/content/npm/packages/existing/"
+        mocks.client.find_by_name_version.return_value = {
+            "pulp_href": existing_href,
+            "artifact": "/api/v3/artifacts/abc/",
+        }
+        mocks.client.get_artifact_sha256.return_value = "remotesha"
+        mocks.checksum.return_value = "localsha"
+
+        result = runner.invoke(
+            main,
+            [*_BASE_ARGS, "--files-dir", str(files_dir)],
+            env={
+                "SLAN_CUAN_JAVASCRIPT_UPLOAD_CONTENT_COLLISION_POLICY": "replace"
+            },
+        )
+
+        assert result.exit_code == 0, result.output
+        mocks.client.replace_content_units.assert_called_once_with(
+            _REPO_HREF, [existing_href]
+        )

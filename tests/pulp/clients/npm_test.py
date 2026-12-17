@@ -435,6 +435,9 @@ class TestGetArtifactSha256:
             pytest.param({"sha256": None}, id="null"),
             pytest.param({"sha256": ""}, id="empty"),
             pytest.param({"sha256": 12345}, id="non-string-int"),
+            pytest.param({"sha256": "unknown"}, id="not-hex"),
+            pytest.param({"sha256": "abc123"}, id="too-short"),
+            pytest.param({"sha256": "g" * 64}, id="non-hex-chars"),
         ],
     )
     def test_get_artifact_sha256_raises_on_missing_digest(
@@ -645,3 +648,17 @@ class TestUploadFileContent:
             )
 
         assert exc_info.value.status_code == 400
+
+
+class TestRowCoordinateValidation:
+    """Rows without usable coordinates fail closed instead of looking absent."""
+
+    def test_row_missing_name_and_version_fails_closed(self) -> None:
+        """A row lacking string coordinates raises PulpError."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"results": [{}]})
+
+        client = _client_with_transport(handler)
+        with pytest.raises(PulpError, match="name"):
+            client.find_by_name_version("pkg", "1.0.0", _REPO_VERSION_HREF)

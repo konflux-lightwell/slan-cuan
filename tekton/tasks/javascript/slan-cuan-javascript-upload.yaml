@@ -29,8 +29,9 @@ spec:
       referrer and SBOM_REPOSITORY_URL are required (fail closed).
 
     If Pulp already has the same name and version with different content,
-    the upload fails. Set ALLOW_CONTENT_REPLACE to true to overwrite the
-    existing package instead.
+    the upload fails. Set CONTENT_COLLISION_POLICY to 'replace' to overwrite
+    the existing package, or to 'skip' to keep the published bytes and skip
+    this build's file (counted and reported) instead.
 
     Skipped packages still get their compliance, attestation, and SBOM
     labels updated, so a re-run can fill in metadata that was missing.
@@ -76,12 +77,17 @@ spec:
         Optional RFC3339 timestamp for runDetails.metadata.finishedOn.
         Empty omits it (keeps re-signing deterministic).
       default: ""
-    - name: ALLOW_CONTENT_REPLACE
+    - name: CONTENT_COLLISION_POLICY
       type: string
       description: >
-        When true, replace same name@version in Pulp when the local tarball
-        sha256 differs (targeted orphan cleanup of that content unit only)
-      default: "false"
+        What to do when same name@version exists in Pulp with different
+        content: 'error' fails closed (default), 'replace' overwrites the
+        published content with this build's bytes (targeted orphan cleanup
+        of that content unit only), 'skip' keeps the published bytes and
+        skips this build's file with a warning (counted and reported).
+        'skip-transitive' is only supported by the Python publisher.
+        The default is 'error' (fail closed).
+      default: "error"
     - name: PULP_URL
       type: string
       description: Pulp instance base URL (e.g. https://pulp.example.com).
@@ -281,8 +287,8 @@ spec:
           value: $(params.SBOM_REPOSITORY_URL)
         - name: SLAN_CUAN_JAVASCRIPT_UPLOAD_REQUIRE_ATTESTATIONS
           value: $(params.REQUIRE_ATTESTATIONS)
-        - name: SLAN_CUAN_JAVASCRIPT_UPLOAD_ALLOW_CONTENT_REPLACE
-          value: $(params.ALLOW_CONTENT_REPLACE)
+        - name: SLAN_CUAN_JAVASCRIPT_UPLOAD_CONTENT_COLLISION_POLICY
+          value: $(params.CONTENT_COLLISION_POLICY)
         - name: SLAN_CUAN_JAVASCRIPT_UPLOAD_FILES_DIR
           value: $(params.dataDir)/$(params.filesDir)
         - name: SLAN_CUAN_JAVASCRIPT_UPLOAD_INSECURE

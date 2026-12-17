@@ -21,9 +21,11 @@ spec:
     prefix and must match the CycloneDX purl repository_url qualifier
     exactly (fail on mismatch). Idempotent:
     skips packages already present with matching sha256. Same name/version
-    with different content fails unless ALLOW_CONTENT_REPLACE=true (then
-    remove → destroy holding versions → orphan-cleanup that content href →
-    re-upload). On skip, still applies compliance, attestation, and SBOM
+    with different content fails unless CONTENT_COLLISION_POLICY=replace
+    (then remove → destroy holding versions → orphan-cleanup that content
+    href → re-upload), or is skipped with CONTENT_COLLISION_POLICY=skip
+    (keeps the published bytes, counts the file, continues). On skip, still
+    applies compliance, attestation, and SBOM
     labels so reruns can attach metadata. Requires at least one .tgz under
     FILES_DIR. Business logic runs as npm-release-upload in the slan-cuan
     image.
@@ -54,12 +56,17 @@ spec:
         Example:
         https://packages.redhat.com/lightwell/javascript/validated/
       default: ""
-    - name: ALLOW_CONTENT_REPLACE
+    - name: CONTENT_COLLISION_POLICY
       type: string
       description: >
-        When true, replace same name@version in Pulp when the local tarball
-        sha256 differs (targeted orphan cleanup of that content unit only)
-      default: "false"
+        What to do when same name@version exists in Pulp with different
+        content: 'error' fails closed (default), 'replace' overwrites the
+        published content with this build's bytes (targeted orphan cleanup
+        of that content unit only), 'skip' keeps the published bytes and
+        skips this build's file with a warning (counted and reported).
+        'skip-transitive' is only supported by the Python publisher.
+        The default is 'error' (fail closed).
+      default: "error"
     - name: PULP_BASE_URL
       type: string
       description: The base URL of the Pulp server
@@ -178,8 +185,8 @@ spec:
         value: $(params.REQUIRE_ATTESTATIONS)
       - name: SBOM_REPOSITORY_URL
         value: $(params.SBOM_REPOSITORY_URL)
-      - name: ALLOW_CONTENT_REPLACE
-        value: $(params.ALLOW_CONTENT_REPLACE)
+      - name: CONTENT_COLLISION_POLICY
+        value: $(params.CONTENT_COLLISION_POLICY)
       - name: FILES_DIR
         value: $(params.dataDir)/$(params.filesDir)
       - name: IMAGE_EXPIRES_AFTER
