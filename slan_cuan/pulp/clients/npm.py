@@ -160,6 +160,21 @@ class PulpNpmClient(PulpClientBase):
             repository_version=repository_version_href,
         )
 
+        for row in rows:
+            row_name = row.get("name")
+            row_version = row.get("version")
+            if (
+                not isinstance(row_name, str)
+                or not row_name.strip()
+                or not isinstance(row_version, str)
+                or not row_version.strip()
+            ):
+                raise PulpError(
+                    "Pulp npm package row is missing a non-empty name "
+                    f"or version: {row!r}",
+                    status_code=0,
+                    response_body=str(row)[:500],
+                )
         matches = [
             row
             for row in rows

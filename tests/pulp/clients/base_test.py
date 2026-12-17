@@ -2087,11 +2087,11 @@ class TestHoistedHelpersCustomHeaders:
         def handler(request: httpx.Request) -> httpx.Response:
             nonlocal captured
             captured = dict(request.headers)
-            return httpx.Response(200, json={"sha256": "abc123"})
+            return httpx.Response(200, json={"sha256": "A" * 64})
 
         client = self._transport_client(handler)
         try:
-            assert client.get_artifact_sha256("/api/v3/artifacts/1/") == "abc123"
+            assert client.get_artifact_sha256("/api/v3/artifacts/1/") == "a" * 64
         finally:
             client.close()
         assert captured.get("x-task-diagnostics") == "pyinstrument"
@@ -2209,3 +2209,43 @@ class TestHoistedHelpersCustomHeaders:
                 client.list_all_repository_versions_holding("/c/1/")
         finally:
             client.close()
+
+
+class TestListContentMalformed:
+    """Malformed list responses must fail closed, never look like 'no match'."""
+
+    def _client(self, handler: object) -> PulpMavenClient:
+        transport = httpx.MockTransport(handler)  # type: ignore[arg-type]
+        config = PulpConfig(
+            base_url="https://pulp.example.com",
+            verify_ssl=True,
+            username="testuser",
+            password="testpass",
+        )
+        client = PulpMavenClient(config, "test-dist")
+        client._client = httpx.Client(
+            transport=transport, base_url="https://pulp.example.com"
+        )
+        return client
+
+    def test_missing_results_key_fails_closed(self) -> None:
+        """A response without a results array raises PulpError."""
+        client = self._client(lambda r: httpx.Response(200, json={}))
+        with pytest.raises(PulpError, match="results"):
+            client.list_content("/api/v3/content/npm/packages/")
+
+    def test_non_list_results_fails_closed(self) -> None:
+        """A results field that is not a list raises PulpError."""
+        client = self._client(
+            lambda r: httpx.Response(200, json={"results": {"name": "x"}})
+        )
+        with pytest.raises(PulpError, match="results"):
+            client.list_content("/api/v3/content/npm/packages/")
+
+    def test_non_dict_row_fails_closed(self) -> None:
+        """A results array containing non-object rows raises PulpError."""
+        client = self._client(
+            lambda r: httpx.Response(200, json={"results": ["oops"]})
+        )
+        with pytest.raises(PulpError, match="not an object"):
+            client.list_content("/api/v3/content/npm/packages/")

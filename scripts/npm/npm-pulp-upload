@@ -31,10 +31,18 @@
 #   SBOM_REPOSITORY_URL  Customer distribution URL (required when the OCI
 #                        prefix is set). CycloneDX purl repository_url must
 #                        match exactly
-#   ALLOW_CONTENT_REPLACE If true, same name@version with different sha256 is
-#                        replaced (remove from repo → destroy holding versions →
-#                        orphan cleanup with that content href → re-upload).
-#                        Default false (fail on digest mismatch).
+#   CONTENT_COLLISION_POLICY
+#                        What to do when same name@version exists with a
+#                        different sha256:
+#                          error   - fail closed (default)
+#                          replace - remove from repo → destroy holding versions
+#                                    → orphan cleanup with that content href →
+#                                    re-upload
+#                          skip    - keep the published bytes, skip this file,
+#                                    count it, continue
+#                        'skip-transitive' is only supported by the Python
+#                        publisher; it is rejected here. Identical content is
+#                        always skipped regardless of policy.
 #
 # Credentials: ${SECRET_DIR:-/etc/service-account-secret}/{username,password}
 #
@@ -46,7 +54,20 @@ PULP_API_ROOT="${PULP_API_ROOT:-/api/}"
 PULP_DOMAIN="${PULP_DOMAIN:?PULP_DOMAIN required}"
 PULP_REPOSITORY="${PULP_REPOSITORY:?PULP_REPOSITORY required}"
 PULP_FILE_REPOSITORY="${PULP_FILE_REPOSITORY:-}"
-ALLOW_CONTENT_REPLACE="${ALLOW_CONTENT_REPLACE:-false}"
+CONTENT_COLLISION_POLICY="${CONTENT_COLLISION_POLICY:-error}"
+case "${CONTENT_COLLISION_POLICY}" in
+  error | replace | skip)
+    ;;
+  skip-transitive)
+    echo "ERROR: 'skip-transitive' is only supported by the Python publisher" >&2
+    exit 1
+    ;;
+  *)
+    echo "ERROR: invalid CONTENT_COLLISION_POLICY='${CONTENT_COLLISION_POLICY}'" \
+      "(expected error|replace|skip)" >&2
+    exit 1
+    ;;
+esac
 SECRET_DIR="${SECRET_DIR:-/etc/service-account-secret}"
 
 # shellcheck source=npm-common.sh
@@ -346,7 +367,7 @@ replace_existing_package() {
     echo "ERROR: replace requested for ${name}@${version} but no content href" >&2
     return 1
   fi
-  echo "ALLOW_CONTENT_REPLACE: replacing ${name}@${version} (${content_href})"
+  echo "CONTENT_COLLISION_POLICY=replace: replacing ${name}@${version} (${content_href})"
   remove_package_from_repository "${content_href}"
   destroy_repository_versions_holding "${content_href}"
   orphan_cleanup_content "${content_href}"
@@ -369,10 +390,22 @@ check_package_exists_with_digest() {
   matches_json='[]'
 
   # Always use the latest repository version so earlier uploads in this
-  # run are visible to subsequent existence checks.
-  refresh_repository_version
+  # run are visible to subsequent existence checks. A refresh failure
+  # must abort the upload, not silently match against a stale/empty
+  # version list.
+  if ! refresh_repository_version; then
+    echo "ERROR: could not refresh repository version for ${PULP_REPOSITORY}" >&2
+    return 1
+  fi
 
-  local_sha="$(sha256sum "${local_file}" | awk '{print $1}')"
+  if ! local_sha="$(sha256sum "${local_file}" | awk '{print $1}')"; then
+    echo "ERROR: could not hash ${local_file}" >&2
+    return 1
+  fi
+  if [[ ! "${local_sha}" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "ERROR: could not determine sha256 for ${local_file}" >&2
+    return 1
+  fi
 
   # List allows name + repository_version, not version. Page through and
   # filter name@version locally.
@@ -387,12 +420,27 @@ check_package_exists_with_digest() {
       --data-urlencode "repository_version=${PULP_REPOSITORY_VERSION}" \
       --data-urlencode "limit=${LIST_PAGE_SIZE}" \
       --data-urlencode "offset=${offset}")"
+    if ! jq -e . <<<"${response}" >/dev/null 2>&1; then
+      echo "ERROR: invalid JSON from Pulp package list for ${name}" >&2
+      return 1
+    fi
     if pulp_response_has_errors "${response}"; then
       echo "ERROR: Pulp package list rejected query for ${name}" >&2
       echo "${response}" >&2
       return 1
     fi
-    page_matches="$(jq -c \
+    if ! jq -e '(.results | type) == "array"' <<<"${response}" >/dev/null; then
+      echo "ERROR: malformed Pulp package list response for ${name}" >&2
+      return 1
+    fi
+    if ! jq -e '[.results[]?
+        | ((.name | type) == "string" and ((.name | gsub("^\\s+|\\s+$"; "")) | length) > 0
+           and (.version | type) == "string" and ((.version | gsub("^\\s+|\\s+$"; "")) | length) > 0)]
+        | all' <<<"${response}" >/dev/null; then
+      echo "ERROR: Pulp package list row missing name or version for ${name}" >&2
+      return 1
+    fi
+    if ! page_matches="$(jq -c \
       --arg name "${name}" \
       --arg version "${version}" '
       [.results[]?
@@ -401,14 +449,26 @@ check_package_exists_with_digest() {
             and ((.version // "") == $version)
           )
       ]
-    ' <<<"${response}")"
-    matches_json="$(jq -c --argjson page "${page_matches}" '. + $page' \
-      <<<"${matches_json}")"
-    match_count="$(jq 'length' <<<"${matches_json}")"
+    ' <<<"${response}")"; then
+      echo "ERROR: could not filter Pulp package list for ${name}" >&2
+      return 1
+    fi
+    if ! matches_json="$(jq -c --argjson page "${page_matches}" '. + $page' \
+      <<<"${matches_json}")"; then
+      echo "ERROR: could not merge Pulp package list pages for ${name}" >&2
+      return 1
+    fi
+    if ! match_count="$(jq 'length' <<<"${matches_json}")"; then
+      echo "ERROR: could not count Pulp matches for ${name}" >&2
+      return 1
+    fi
     if [[ "${match_count}" -gt 1 ]]; then
       break
     fi
-    page_len="$(jq '(.results // []) | length' <<<"${response}")"
+    if ! page_len="$(jq '(.results // []) | length' <<<"${response}")"; then
+      echo "ERROR: could not read page length for ${name}" >&2
+      return 1
+    fi
     if [[ "${page_len}" -eq 0 || "${page_len}" -lt "${LIST_PAGE_SIZE}" ]]; then
       break
     fi
@@ -425,7 +485,15 @@ check_package_exists_with_digest() {
   fi
   match_json="$(jq -c '.[0]' <<<"${matches_json}")"
 
-  content_href="$(jq -r '.pulp_href // empty' <<<"${match_json}")"
+  if ! jq -e '(.pulp_href | type) == "string"
+      and ((.pulp_href | gsub("^\\s+|\\s+$"; "")) | length) > 0' \
+      <<<"${match_json}" >/dev/null; then
+    echo "ERROR: Pulp package row for ${name}@${version} has no usable" \
+      "pulp_href (not a non-blank string); refusing to inspect or replace" \
+      "content" >&2
+    return 1
+  fi
+  content_href="$(jq -r '.pulp_href' <<<"${match_json}")"
   EXISTING_CONTENT_HREF="${content_href}"
   EXISTING_LABEL="$(jq -r \
     --arg key "${COMPLIANCE_LABEL_KEY}" \
@@ -434,10 +502,17 @@ check_package_exists_with_digest() {
   artifact_href="$(jq -r '.artifact // empty' <<<"${match_json}")"
   if [[ -z "${artifact_href}" || "${artifact_href}" == "null" ]]; then
     # Detail fetch when list omits artifact
-    response="$(curl_capture --fail-with-body --silent \
+    if ! response="$(curl_capture --fail-with-body --silent \
       --retry "${CURL_RETRY}" \
       --max-time "${CURL_MAX_TIME_QUERY_SECONDS}" \
-      "${AUTH[@]}" "${PULP_BASE_URL}${content_href}")"
+      "${AUTH[@]}" "${PULP_BASE_URL}${content_href}")"; then
+      echo "ERROR: could not fetch package ${content_href}" >&2
+      return 1
+    fi
+    if ! jq -e . <<<"${response}" >/dev/null 2>&1; then
+      echo "ERROR: invalid JSON from Pulp for package ${content_href}" >&2
+      return 1
+    fi
     artifact_href="$(jq -r '.artifact // empty' <<<"${response}")"
     EXISTING_LABEL="$(jq -r \
       --arg key "${COMPLIANCE_LABEL_KEY}" \
@@ -448,12 +523,23 @@ check_package_exists_with_digest() {
     return 1
   fi
 
-  artifact_json="$(curl_capture --fail-with-body --silent \
+  if ! artifact_json="$(curl_capture --fail-with-body --silent \
     --retry "${CURL_RETRY}" \
     --max-time "${CURL_MAX_TIME_QUERY_SECONDS}" \
-    "${AUTH[@]}" "${PULP_BASE_URL}${artifact_href}")"
-  server_sha="$(jq -r '.sha256 // empty' <<<"${artifact_json}")"
-  if [[ -n "${server_sha}" && "${server_sha}" == "${local_sha}" ]]; then
+    "${AUTH[@]}" "${PULP_BASE_URL}${artifact_href}")"; then
+    echo "ERROR: could not fetch artifact ${artifact_href}" >&2
+    return 1
+  fi
+  if ! server_sha="$(jq -r '.sha256 // empty' <<<"${artifact_json}" | tr 'A-F' 'a-f')"; then
+    echo "ERROR: could not parse artifact ${artifact_href}" >&2
+    return 1
+  fi
+  if [[ ! "${server_sha}" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "ERROR: no valid remote sha256 for existing ${name}@${version};" \
+      "refusing to compare" >&2
+    return 1
+  fi
+  if [[ "${server_sha}" == "${local_sha}" ]]; then
     return 0
   fi
   echo "${name}@${version} exists in Pulp with different content" >&2
@@ -550,6 +636,7 @@ publish_sbom_if_present() {
 
 uploaded=()
 skipped_existing=()
+collision_skipped=()
 failed=()
 
 while IFS= read -r -d '' file; do
@@ -627,9 +714,16 @@ while IFS= read -r -d '' file; do
     upload_compliance_sidecar "${sidecar}" "${name}" "${version}"
     continue
   elif [[ "${status}" -eq 3 ]]; then
-    if [[ "${ALLOW_CONTENT_REPLACE}" != "true" ]]; then
+    if [[ "${CONTENT_COLLISION_POLICY}" == "skip" ]]; then
+      echo "WARNING: ${name}@${version} digest mismatch; keeping the" \
+        "published content and skipping this build's file" \
+        "(content collision policy 'skip')" >&2
+      collision_skipped+=("${file}")
+      continue
+    fi
+    if [[ "${CONTENT_COLLISION_POLICY}" != "replace" ]]; then
       echo "ERROR: ${name}@${version} digest mismatch and" \
-        "ALLOW_CONTENT_REPLACE=${ALLOW_CONTENT_REPLACE}" >&2
+        "CONTENT_COLLISION_POLICY=${CONTENT_COLLISION_POLICY}" >&2
       failed+=("${file}")
       continue
     fi
@@ -723,6 +817,8 @@ echo "Uploaded (${#uploaded[@]}):"
 for f in "${uploaded[@]+"${uploaded[@]}"}"; do echo "  - ${f}"; done
 echo "Skipped - already in Pulp (${#skipped_existing[@]}):"
 for f in "${skipped_existing[@]+"${skipped_existing[@]}"}"; do echo "  - ${f}"; done
+echo "Skipped - collision, kept published (${#collision_skipped[@]}):"
+for f in "${collision_skipped[@]+"${collision_skipped[@]}"}"; do echo "  - ${f}"; done
 echo "Failed (${#failed[@]}):"
 for f in "${failed[@]+"${failed[@]}"}"; do echo "  - ${f}"; done
 

@@ -127,14 +127,20 @@ class TestFindByFilename:
         assert client.find_by_filename("pkg.whl", _VERSION) == []
 
     @pytest.mark.parametrize(
-        "row", [{"pulp_href": "/c/1/"}, {"sha256": "a" * 64}]
+        ("row", "match"),
+        [
+            ({"sha256": "a" * 64}, "no pulp_href"),
+            ({"pulp_href": "/c/1/"}, "no valid sha256"),
+            ({"pulp_href": "/c/1/", "sha256": "abc"}, "no valid sha256"),
+            ({"pulp_href": "", "sha256": "a" * 64}, "no pulp_href"),
+        ],
     )
     def test_row_without_digest_or_href_fails_closed(
-        self, row: dict[str, str]
+        self, row: dict[str, str], match: str
     ) -> None:
         """An unreadable digest must never be treated as a match."""
         client = _client(lambda r: httpx.Response(200, json={"results": [row]}))
-        with pytest.raises(PulpError, match="no pulp_href or sha256"):
+        with pytest.raises(PulpError, match=match):
             client.find_by_filename("pkg.whl", _VERSION)
 
     def test_domain_required(self) -> None:
@@ -143,4 +149,100 @@ class TestFindByFilename:
             lambda r: httpx.Response(200, json={}), _config(domain=None)
         )
         with pytest.raises(PulpError, match="Domain is required"):
+            client.find_by_filename("pkg.whl", _VERSION)
+
+
+class TestRepositoryStateValidation:
+    """Blank repository hrefs must abort before any content listing."""
+
+    def test_empty_href_fails_closed(self) -> None:
+        """An empty pulp_href raises PulpError."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "name": "r",
+                            "pulp_href": "",
+                            "latest_version_href": "/x/v/",
+                        }
+                    ]
+                },
+            )
+
+        client = _client(handler)
+        with pytest.raises(PulpError, match="pulp_href"):
+            client.get_repository("r")
+
+    def test_empty_latest_version_href_fails_closed(self) -> None:
+        """An empty latest_version_href raises PulpError."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "name": "r",
+                            "pulp_href": "/x/",
+                            "latest_version_href": "",
+                        }
+                    ]
+                },
+            )
+
+        client = _client(handler)
+        with pytest.raises(PulpError, match="latest_version_href"):
+            client.get_repository("r")
+
+    def test_uppercase_row_sha256_accepted_and_lowered(self) -> None:
+        """Mixed-case digests are valid and normalized to lowercase."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={"results": [{"pulp_href": "/c/1/", "sha256": "A" * 64}]},
+            )
+
+        rows = _client(handler).find_by_filename("pkg-1.0.whl", _VERSION)
+        assert rows == [PythonContentRow("/c/1/", "pkg-1.0.whl", "a" * 64)]
+
+
+class TestWhitespaceRejection:
+    """Whitespace-only identifiers are not usable."""
+
+    def test_whitespace_href_fails_closed(self) -> None:
+        """A whitespace pulp_href raises PulpError."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "name": "r",
+                            "pulp_href": "  ",
+                            "latest_version_href": "/x/v/",
+                        }
+                    ]
+                },
+            )
+
+        client = _client(handler)
+        with pytest.raises(PulpError, match="pulp_href"):
+            client.get_repository("r")
+
+    def test_whitespace_content_href_fails_closed(self) -> None:
+        """A whitespace row pulp_href raises PulpError."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={"results": [{"pulp_href": "   ", "sha256": "a" * 64}]},
+            )
+
+        client = _client(handler)
+        with pytest.raises(PulpError, match="pulp_href"):
             client.find_by_filename("pkg.whl", _VERSION)

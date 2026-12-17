@@ -10,10 +10,38 @@
 COLLISION_POLICY_ERROR: str = "error"
 COLLISION_POLICY_REPLACE: str = "replace"
 COLLISION_POLICY_SKIP: str = "skip"
+COLLISION_POLICY_SKIP_TRANSITIVE: str = "skip-transitive"
 COLLISION_POLICIES: tuple[str, ...] = (
     COLLISION_POLICY_ERROR,
     COLLISION_POLICY_REPLACE,
     COLLISION_POLICY_SKIP,
+    COLLISION_POLICY_SKIP_TRANSITIVE,
+)
+
+# Per-ecosystem supported sets. Each publisher validates against ITS
+# tuple; 'skip-transitive' is Python-only (it consults the build-index
+# extraPurls ride-along closure), so the Java, npm, and JavaScript
+# publishers reject it.
+JAVA_COLLISION_POLICIES: tuple[str, ...] = (
+    COLLISION_POLICY_ERROR,
+    COLLISION_POLICY_REPLACE,
+    COLLISION_POLICY_SKIP,
+)
+NPM_COLLISION_POLICIES: tuple[str, ...] = (
+    COLLISION_POLICY_ERROR,
+    COLLISION_POLICY_REPLACE,
+    COLLISION_POLICY_SKIP,
+)
+JAVASCRIPT_COLLISION_POLICIES: tuple[str, ...] = (
+    COLLISION_POLICY_ERROR,
+    COLLISION_POLICY_REPLACE,
+    COLLISION_POLICY_SKIP,
+)
+PYTHON_COLLISION_POLICIES: tuple[str, ...] = (
+    COLLISION_POLICY_ERROR,
+    COLLISION_POLICY_REPLACE,
+    COLLISION_POLICY_SKIP,
+    COLLISION_POLICY_SKIP_TRANSITIVE,
 )
 
 # Authentication types

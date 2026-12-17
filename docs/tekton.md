@@ -226,16 +226,17 @@ run as `slan-cuan python publish` on the `slan-cuan-extract-filter` output.
 | `PAYLOAD_DIR` | `SLAN_CUAN_PYTHON_PUBLISH_FILES_DIR` | `--files-dir` |
 | `SNAPSHOT_PATH` | `SLAN_CUAN_PYTHON_PUBLISH_SNAPSHOT_PATH` | `--snapshot-path` |
 | `PULP_AUTH_SECRET` (`username`/`password` keys) | `SLAN_CUAN_PYTHON_PUBLISH_PULP_USERNAME` / `_PULP_PASSWORD` | `--pulp-username` / `--pulp-password` |
-| `ALLOW_CONTENT_REPLACE` | `SLAN_CUAN_PYTHON_PUBLISH_ALLOW_CONTENT_REPLACE` | `--allow-content-replace` |
+| `CONTENT_COLLISION_POLICY` | `SLAN_CUAN_PYTHON_PUBLISH_CONTENT_COLLISION_POLICY` | `--content-collision-policy` |
 | `ALLOW_MISSING_ATTESTATIONS` | `SLAN_CUAN_PYTHON_PUBLISH_ALLOW_MISSING_ATTESTATIONS` | `--allow-missing-attestations` |
 | `UPLOAD_WORKERS` | `SLAN_CUAN_PYTHON_PUBLISH_UPLOAD_WORKERS` | `--upload-workers` |
 | `PULP_TASK_TIMEOUT` | `SLAN_CUAN_PYTHON_PUBLISH_PULP_TASK_TIMEOUT` | `--pulp-task-timeout` |
 
 Only TBR auth is wired (the `hosted-pulp` CLI wrapper does not support cert
 auth or `--insecure`). The CA bundle comes from the `trusted-ca` ConfigMap via
-the global `SLAN_CUAN_CA_CERT`. `ALLOW_CONTENT_REPLACE` defaults to `false`;
+the global `SLAN_CUAN_CA_CERT`. `CONTENT_COLLISION_POLICY` defaults to
+`error`;
 see [Python Publish: Existing Content](publish.md#python-publish-existing-content)
-for when a same-filename, different-content file fails or is replaced.
+for the four policies (`error`, `replace`, `skip`, `skip-transitive`).
 `ALLOW_MISSING_ATTESTATIONS` also defaults to `false`: every wheel and sdist
 to be uploaded needs the `<file>.attestation` sidecar written by
 `rh-sign-python-wheels`, which must therefore run before this task. See

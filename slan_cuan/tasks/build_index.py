@@ -36,9 +36,9 @@ from slan_cuan.oci import (
     pull,
 )
 from slan_cuan.python.pypi import (
-    get_purl_candidate_patterns,
     is_distribution_filename,
-    matches_any_candidate,
+    matches_distribution_filename,
+    purl_is_supported,
 )
 from slan_cuan.utils import safe_json_load
 from slan_cuan.utils.checksum import compute_checksum
@@ -169,12 +169,11 @@ def apply_release_scope_filter(
     Writes ``filter-report.json`` next to the payload directory unless
     ``dry_run`` is set.
     """
-    allowed_patterns: set[str] = set()
+    allowed_purls: list[str] = []
     unmapped_purls: list[str] = []
     for purl_str in purls:
-        pats = get_purl_candidate_patterns(purl_str)
-        if pats:
-            allowed_patterns.update(pats)
+        if purl_is_supported(purl_str):
+            allowed_purls.append(purl_str)
         else:
             unmapped_purls.append(purl_str)
     if unmapped_purls:
@@ -190,7 +189,9 @@ def apply_release_scope_filter(
     removed_files: list[Path] = []
 
     for f in all_files:
-        if publish_all or matches_any_candidate(f.name, allowed_patterns):
+        if publish_all or any(
+            matches_distribution_filename(f.name, p) for p in allowed_purls
+        ):
             kept_files.append(f)
         elif is_distribution_filename(f.name):
             # Distribution-shaped but outside the release scope: remove.

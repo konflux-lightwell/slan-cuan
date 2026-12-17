@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from slan_cuan.http import parse_json_dict
 from slan_cuan.pulp.clients.base import PulpClientBase
 from slan_cuan.pulp.constants import (
@@ -10,6 +12,8 @@ from slan_cuan.pulp.constants import (
 )
 from slan_cuan.pulp.exceptions import PulpError
 from slan_cuan.pulp.models import PythonContentRow, PythonRepositoryState
+
+_SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
 
 
 class PulpPythonClient(PulpClientBase):
@@ -67,7 +71,12 @@ class PulpPythonClient(PulpClientBase):
             )
         href = rows[0].get("pulp_href")
         latest = rows[0].get("latest_version_href")
-        if not isinstance(href, str) or not isinstance(latest, str):
+        if (
+            not isinstance(href, str)
+            or not href.strip()
+            or not isinstance(latest, str)
+            or not latest.strip()
+        ):
             raise PulpError(
                 f"Python repository '{name}' has no pulp_href or "
                 "latest_version_href",
@@ -109,13 +118,21 @@ class PulpPythonClient(PulpClientBase):
         for row in rows:
             href = row.get("pulp_href")
             sha256 = row.get("sha256")
-            if not isinstance(href, str) or not isinstance(sha256, str):
+            if not isinstance(href, str) or not href.strip():
                 raise PulpError(
-                    f"Content row for {filename} has no pulp_href or sha256",
+                    f"Content row for {filename} has no pulp_href",
+                    status_code=0,
+                    response_body=str(row),
+                )
+            if not isinstance(sha256, str) or not _SHA256_RE.fullmatch(sha256):
+                raise PulpError(
+                    f"Content row for {filename} has no valid sha256",
                     status_code=0,
                     response_body=str(row),
                 )
             found.append(
-                PythonContentRow(pulp_href=href, filename=filename, sha256=sha256)
+                PythonContentRow(
+                    pulp_href=href, filename=filename, sha256=sha256.lower()
+                )
             )
         return found

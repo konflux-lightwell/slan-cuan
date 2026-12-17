@@ -34,9 +34,14 @@ from slan_cuan.oci import OrasError
 from slan_cuan.pulp import FILE_REPO_API_PATH_TEMPLATE, PulpConfig, PulpError
 from slan_cuan.pulp.clients.npm import PulpNpmClient
 from slan_cuan.pulp.constants import (
+    COLLISION_POLICY_ERROR,
+    COLLISION_POLICY_REPLACE,
+    COLLISION_POLICY_SKIP,
+    JAVASCRIPT_COLLISION_POLICIES,
     NPM_REPO_API_PATH_TEMPLATE,
     TASK_POLL_TIMEOUT_SECONDS,
 )
+from slan_cuan.pulp.policy import SupportedCollisionPolicy
 from slan_cuan.utils import compute_checksum
 
 #: SLSA predicate URI port of npm-common.sh's DEFAULT_ATTESTATION_PREDICATE_TYPE.
@@ -381,7 +386,7 @@ def _process_one(
     *,
     pulp_repository: str,
     file_repo_href: str | None,
-    allow_content_replace: bool,
+    content_collision_policy: str,
     attestation_prefix: str | None,
     require_attestations: bool,
     images_txt: Path,
@@ -397,8 +402,8 @@ def _process_one(
 ) -> str:
     """Process one .tgz: exists-check, skip/replace/upload, attestation, SBOM.
 
-    Returns "uploaded", "skipped", or "failed". Never raises — every error
-    path is caught here so one bad file never aborts the batch. The catch
+    Returns "uploaded", "skipped", "collision-skipped" or "failed". Never
+    raises — the batch survives any one file. The catch
     is intentionally broad (not just PulpError/click.ClickException):
     reading a corrupt/truncated/non-gzip .tgz can raise tarfile.TarError
     (or other unexpected errors from a malformed Pulp response), and the
@@ -412,7 +417,7 @@ def _process_one(
             tgz_path,
             pulp_repository=pulp_repository,
             file_repo_href=file_repo_href,
-            allow_content_replace=allow_content_replace,
+            content_collision_policy=content_collision_policy,
             attestation_prefix=attestation_prefix,
             require_attestations=require_attestations,
             images_txt=images_txt,
@@ -443,7 +448,7 @@ def _process_one_inner(
     *,
     pulp_repository: str,
     file_repo_href: str | None,
-    allow_content_replace: bool,
+    content_collision_policy: str,
     attestation_prefix: str | None,
     require_attestations: bool,
     images_txt: Path,
@@ -503,8 +508,18 @@ def _process_one_inner(
 
     if existing is not None:
         content_href = existing.get("pulp_href")
-        if not content_href:
-            click.echo(f"ERROR: no pulp_href for existing {name}@{version}")
+        if not isinstance(content_href, str) or not content_href.strip():
+            click.echo(
+                f"ERROR: no usable pulp_href for existing {name}@{version}"
+            )
+            return "failed"
+        artifact_href = existing.get("artifact")
+        if artifact_href is not None and (
+            not isinstance(artifact_href, str) or not artifact_href.strip()
+        ):
+            click.echo(
+                f"ERROR: no usable artifact href for existing {name}@{version}"
+            )
             return "failed"
         content_href = str(content_href)
         # Port of the bash original's fallback: the Pulp npm list response
@@ -533,13 +548,21 @@ def _process_one_inner(
                 return "failed"
             return "skipped"
 
-        if not allow_content_replace:
+        if content_collision_policy == COLLISION_POLICY_SKIP:
             click.echo(
-                f"ERROR: {name}@{version} digest mismatch and "
-                "--allow-content-replace is not set"
+                f"WARNING: {name}@{version} digest mismatch; keeping the "
+                "published content and skipping this build's file "
+                "(content collision policy 'skip')"
+            )
+            return "collision-skipped"
+        if content_collision_policy == COLLISION_POLICY_REPLACE:
+            _replace_existing_content(client, repo_href, content_href)
+        else:
+            click.echo(
+                f"ERROR: {name}@{version} digest mismatch and content "
+                "collision policy is 'error'"
             )
             return "failed"
-        _replace_existing_content(client, repo_href, content_href)
 
     labels = (
         expand_for_write({COMPLIANCE_LABEL_KEY: compliance_level})
@@ -563,7 +586,7 @@ def _print_dry_run(
     pulp_file_repository: str | None,
     attestation_prefix: str | None,
     sbom_repository_url: str | None,
-    allow_content_replace: bool,
+    content_collision_policy: str,
 ) -> None:
     """Describe what ``upload`` would do, without signing or any I/O."""
     for tgz_path in tgz_files:
@@ -593,17 +616,25 @@ def _print_dry_run(
                 f"@lightwell/* platform packages skipped; "
                 f"repository_url={repo})"
             )
-    if allow_content_replace:
+    if content_collision_policy == COLLISION_POLICY_REPLACE:
         click.echo(
             "Would replace existing same name@version content on digest "
-            "mismatch (--allow-content-replace)"
+            "mismatch (--content-collision-policy=replace)"
+        )
+    elif content_collision_policy == COLLISION_POLICY_SKIP:
+        click.echo(
+            "Would keep the published content and skip this build's file "
+            "on digest mismatch (--content-collision-policy=skip)"
         )
 
 
 def _print_summary(
-    uploaded: list[Path], skipped: list[Path], failed: list[Path]
+    uploaded: list[Path],
+    skipped: list[Path],
+    failed: list[Path],
+    collision_skipped: list[Path],
 ) -> None:
-    """Print the three-section Uploaded/Skipped/Failed summary."""
+    """Print the four-section Uploaded/Skipped/Failed summary."""
     click.echo("")
     click.echo("==============================")
     click.echo("  npm Pulp Upload Summary")
@@ -613,6 +644,9 @@ def _print_summary(
         click.echo(f"  - {f}")
     click.echo(f"Skipped - already in Pulp ({len(skipped)}):")
     for f in skipped:
+        click.echo(f"  - {f}")
+    click.echo(f"Skipped - collision, kept published ({len(collision_skipped)}):")
+    for f in collision_skipped:
         click.echo(f"  - {f}")
     click.echo(f"Failed ({len(failed)}):")
     for f in failed:
@@ -715,13 +749,20 @@ def _print_summary(
     help="Directory tree containing *.tgz npm package tarballs.",
 )
 @click.option(
-    "--allow-content-replace",
-    is_flag=True,
-    default=False,
+    "--content-collision-policy",
+    envvar="SLAN_CUAN_JAVASCRIPT_UPLOAD_CONTENT_COLLISION_POLICY",
+    type=SupportedCollisionPolicy(JAVASCRIPT_COLLISION_POLICIES),
+    default=COLLISION_POLICY_ERROR,
+    show_default=True,
     help=(
-        "Replace same name@version content in Pulp when the local tarball "
-        "sha256 differs (targeted orphan cleanup of that content unit "
-        "only). Default: fail on digest mismatch."
+        "What to do when content already published to Pulp differs from "
+        "this build under the same name@version: 'error' fails the "
+        "publish closed (default), 'replace' overwrites the published "
+        "content with this build's bytes (targeted orphan cleanup of "
+        "that content unit only), 'skip' keeps the published bytes and "
+        "skips this build's file with a warning (counted and reported). "
+        "'skip-transitive' is only supported by the Python publisher. "
+        "Identical content is always skipped regardless of policy."
     ),
 )
 @click.option(
@@ -811,7 +852,7 @@ def upload(
     pulp_custom_headers: str,
     insecure: bool,
     files_dir: Path,
-    allow_content_replace: bool,
+    content_collision_policy: str,
     attestation_image_prefix: str | None,
     compliance_image_prefix: str | None,
     sbom_repository_url: str | None,
@@ -864,7 +905,7 @@ def upload(
             pulp_file_repository=pulp_file_repository,
             attestation_prefix=attestation_prefix,
             sbom_repository_url=sbom_repository_url,
-            allow_content_replace=allow_content_replace,
+            content_collision_policy=content_collision_policy,
         )
         return
 
@@ -921,6 +962,7 @@ def upload(
         uploaded: list[Path] = []
         skipped: list[Path] = []
         failed: list[Path] = []
+        collision_skipped: list[Path] = []
 
         with PulpNpmClient(config, pulp_repository) as client:
             file_repo_href = (
@@ -938,7 +980,7 @@ def upload(
                     tgz_path,
                     pulp_repository=pulp_repository,
                     file_repo_href=file_repo_href,
-                    allow_content_replace=allow_content_replace,
+                    content_collision_policy=content_collision_policy,
                     attestation_prefix=attestation_prefix,
                     require_attestations=require_attestations,
                     images_txt=images_txt,
@@ -952,14 +994,17 @@ def upload(
                     registry_auth_file=registry_auth_file,
                     verbose=ctx.verbose,
                 )
-                {"uploaded": uploaded, "skipped": skipped, "failed": failed}[
-                    status
-                ].append(tgz_path)
+                {
+                    "uploaded": uploaded,
+                    "skipped": skipped,
+                    "failed": failed,
+                    "collision-skipped": collision_skipped,
+                }[status].append(tgz_path)
 
     finally:
         if registry_auth_file is not None:
             registry_auth_file.unlink(missing_ok=True)
-    _print_summary(uploaded, skipped, failed)
+    _print_summary(uploaded, skipped, failed, collision_skipped)
 
     if failed:
         raise click.ClickException(f"{len(failed)} upload(s) failed")

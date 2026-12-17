@@ -5,10 +5,10 @@ from __future__ import annotations
 from slan_cuan.python.pypi import (
     canonicalize_name,
     get_base_artifact_filename,
-    get_purl_candidate_patterns,
     is_distribution_filename,
-    matches_any_candidate,
+    matches_distribution_filename,
     parse_pypi_purl,
+    purl_is_supported,
 )
 
 
@@ -67,77 +67,77 @@ class TestHelpers:
             == "foo-1.0.tar.gz"
         )
 
-    def test_get_purl_candidate_patterns_and_matching(self) -> None:
-        """Test candidate generation and matching across PEP 427/440 variants."""
-        # Standard purl
-        pats = get_purl_candidate_patterns("pkg:pypi/foo-bar@1.2.3")
-        assert "foo_bar-1.2.3-py3-none-any.whl" in pats
-        assert "foo_bar-1.2.3-*.whl" in pats
-        assert "foo-bar-1.2.3.tar.gz" in pats
-        assert "foo_bar-1.2.3.tar.gz" in pats
-        assert matches_any_candidate("foo_bar-1.2.3-py3-none-any.whl", pats)
-        assert matches_any_candidate(
-            "foo_bar-1.2.3-py3-none-any.whl.sha512", pats
+    def test_matches_distribution_across_pep_427_440_variants(self) -> None:
+        """Coordinate equality across PEP 427/440 variants."""
+        purl = "pkg:pypi/foo-bar@1.2.3"
+        assert matches_distribution_filename(
+            "foo_bar-1.2.3-py3-none-any.whl", purl
         )
-        assert matches_any_candidate("foo-bar-1.2.3.tar.gz", pats)
-        assert matches_any_candidate("foo_bar-1.2.3.tar.gz.sig", pats)
+        assert matches_distribution_filename(
+            "foo_bar-1.2.3-py3-none-any.whl.sha512", purl
+        )
+        assert matches_distribution_filename("foo-bar-1.2.3.tar.gz", purl)
+        assert matches_distribution_filename("foo_bar-1.2.3.tar.gz.sig", purl)
 
-        # Hyphenated version sdist
-        pats_hyphen = get_purl_candidate_patterns("pkg:pypi/my-pkg@1.0.0-beta")
-        assert "my_pkg-1.0.0_beta-*.whl" in pats_hyphen
-        assert "my-pkg-1.0.0-beta.tar.gz" in pats_hyphen
-        assert "my_pkg-1.0.0-beta.tar.gz" in pats_hyphen
-        assert matches_any_candidate("my-pkg-1.0.0-beta.tar.gz", pats_hyphen)
-        assert matches_any_candidate("my_pkg-1.0.0-beta.tar.gz", pats_hyphen)
+        # PEP 440-normalized beta (1.0.0-beta == 1.0.0b0)
+        purl_beta = "pkg:pypi/my-pkg@1.0.0-beta"
+        assert matches_distribution_filename("my-pkg-1.0.0b0.tar.gz", purl_beta)
+        assert matches_distribution_filename("my_pkg-1.0.0b0.tar.gz", purl_beta)
+        assert matches_distribution_filename(
+            "my_pkg-1.0.0b0-py3-none-any.whl", purl_beta
+        )
 
         # Local version wheels preserve the '+' separator and dots.
-        pats_local = get_purl_candidate_patterns("pkg:pypi/my-pkg@1.0.0+rhlw.1")
-        assert "my_pkg-1.0.0+rhlw.1-py3-none-any.whl" in pats_local
-        assert "my_pkg-1.0.0+rhlw.1-*.whl" in pats_local
-        assert matches_any_candidate(
-            "my_pkg-1.0.0+rhlw.1-py3-none-any.whl", pats_local
+        purl_local = "pkg:pypi/my-pkg@1.0.0+rhlw.1"
+        assert matches_distribution_filename(
+            "my_pkg-1.0.0+rhlw.1-py3-none-any.whl", purl_local
         )
-        assert matches_any_candidate(
+        assert matches_distribution_filename(
             "my_pkg-1.0.0+rhlw.1-cp39-cp39-linux_x86_64.whl",
-            pats_local,
+            purl_local,
         )
 
         # Case variants
-        assert matches_any_candidate("Foo_Bar-1.2.3-py3-none-any.whl", pats)
-        assert matches_any_candidate("FOO-BAR-1.2.3.TAR.GZ", pats)
+        assert matches_distribution_filename(
+            "Foo_Bar-1.2.3-py3-none-any.whl", purl
+        )
+        assert matches_distribution_filename("FOO-BAR-1.2.3.TAR.GZ", purl)
 
-        # Multi-glob wheel tags
-        assert matches_any_candidate(
+        # Multi-tag wheels
+        assert matches_distribution_filename(
             "foo_bar-1.2.3-cp311-cp311-manylinux_2_17_x86_64.whl",
-            pats,
+            purl,
         )
 
         # Unmatched / unknown files
-        assert not matches_any_candidate("random-file.txt", pats)
-        assert not matches_any_candidate("invalid.whl", pats)
-        assert not matches_any_candidate("other-1.2.3.tar.gz", pats)
+        assert not matches_distribution_filename("random-file.txt", purl)
+        assert not matches_distribution_filename("invalid.whl", purl)
+        assert not matches_distribution_filename("other-1.2.3.tar.gz", purl)
+        assert not matches_distribution_filename(
+            "other_bar-1.2.3-py3-none-any.whl", purl
+        )
 
-    def test_dotted_name_sdist_candidates(self) -> None:
+    def test_dotted_name_sdist_matching(self) -> None:
         """Dotted PyPI names keep the dot in their sdist filenames.
 
         zope.interface and friends publish sdists whose filename keeps
         the literal dot; PEP 503 canonicalization would collapse it and
         wrongly filter the sdist out as out-of-scope.
         """
-        pats = get_purl_candidate_patterns("pkg:pypi/zope.interface@6.1")
-        assert "zope_interface-6.1-py3-none-any.whl" in pats
-        assert "zope_interface-6.1-*.whl" in pats
-        assert "zope.interface-6.1.tar.gz" in pats
-        assert "zope-interface-6.1.tar.gz" in pats
-        assert "zope_interface-6.1.tar.gz" in pats
-        # The real, as-published sdist filename matches
-        assert matches_any_candidate("zope.interface-6.1.tar.gz", pats)
-        assert matches_any_candidate("zope.interface-6.1.tar.gz.asc", pats)
-        assert matches_any_candidate("zope_interface-6.1.tar.gz", pats)
-        assert matches_any_candidate("zope_interface-6.1-py3-none-any.whl", pats)
+        purl = "pkg:pypi/zope.interface@6.1"
+        assert matches_distribution_filename(
+            "zope_interface-6.1-py3-none-any.whl", purl
+        )
+        assert matches_distribution_filename("zope.interface-6.1.tar.gz", purl)
+        assert matches_distribution_filename(
+            "zope.interface-6.1.tar.gz.asc", purl
+        )
+        assert matches_distribution_filename("zope_interface-6.1.tar.gz", purl)
+        assert matches_distribution_filename("zope-interface-6.1.tar.gz", purl)
         # Another dotted project: ruamel.yaml
-        pats_yaml = get_purl_candidate_patterns("pkg:pypi/ruamel.yaml@0.18.6")
-        assert matches_any_candidate("ruamel.yaml-0.18.6.tar.gz", pats_yaml)
+        assert matches_distribution_filename(
+            "ruamel.yaml-0.18.6.tar.gz", "pkg:pypi/ruamel.yaml@0.18.6"
+        )
 
 
 class TestIsDistributionFilename:
@@ -169,3 +169,154 @@ class TestIsDistributionFilename:
         assert not is_distribution_filename("data.json")
         assert not is_distribution_filename("README.md")
         assert not is_distribution_filename("foo-1.0-py3-none-any.whl.json")
+
+
+class TestSdistMatching:
+    """Sdist matching covers every distribution source-archive suffix."""
+
+    def test_all_sdist_suffixes_match(self) -> None:
+        """Every non-wheel suffix in _DIST_FILENAME_SUFFIXES matches."""
+        from slan_cuan.python import pypi
+
+        purl = "pkg:pypi/foo-bar@1.2.3"
+        for suffix in pypi._SDIST_FILENAME_SUFFIXES:
+            if suffix.endswith(".whl"):
+                continue
+            assert is_distribution_filename(f"foo-bar-1.2.3{suffix}")
+            assert matches_distribution_filename(f"foo-bar-1.2.3{suffix}", purl)
+        assert ".whl" not in pypi._SDIST_FILENAME_SUFFIXES
+
+    def test_zip_only_purl_matches_all_sdist_formats(self) -> None:
+        """A PURL for a zip-only package matches every sdist format."""
+        purl = "pkg:pypi/azure-data-tables@12.4.0"
+        assert matches_distribution_filename("azure-data-tables-12.4.0.zip", purl)
+        assert matches_distribution_filename("azure_data_tables-12.4.0.zip", purl)
+        assert matches_distribution_filename(
+            "azure-data-tables-12.4.0.tar.bz2", purl
+        )
+        assert matches_distribution_filename(
+            "azure-data-tables-12.4.0.tar.xz", purl
+        )
+
+    def test_is_distribution_filename_consistent_with_suffixes(self) -> None:
+        """Distribution predicate covers every listed suffix."""
+        from slan_cuan.python import pypi
+
+        for suffix in pypi._SDIST_FILENAME_SUFFIXES:
+            assert is_distribution_filename(f"foo-1.0{suffix}")
+
+
+class TestNameValidation:
+    """Decoded purl names must match the PyPI project-name grammar."""
+
+    def test_glob_name_matches_nothing(self) -> None:
+        """A wildcard in the name cannot widen the filename match."""
+        assert not purl_is_supported("pkg:pypi/%2A@1.0")
+        assert not matches_distribution_filename(
+            "unrelated-1.0-py3-none-any.whl", "pkg:pypi/%2A@1.0"
+        )
+
+    def test_leading_and_trailing_dash_names_not_supported(self) -> None:
+        """Names outside the grammar are not supported (fail closed)."""
+        assert not purl_is_supported("pkg:pypi/-foo@1.0")
+        assert not purl_is_supported("pkg:pypi/foo-@1.0")
+
+    def test_valid_names_are_supported(self) -> None:
+        """Typical PEP 508 names are unaffected by the validation."""
+        assert purl_is_supported("pkg:pypi/azure-data-tables@12.4.0")
+        assert matches_distribution_filename(
+            "azure-data-tables-12.4.0.zip", "pkg:pypi/azure-data-tables@12.4.0"
+        )
+
+
+class TestPep440Normalization:
+    """PEP 440-equivalent coordinates match the same artifacts."""
+
+    def test_dash_version_matches_post_release(self) -> None:
+        """1.0-1 normalizes to 1.0.post1 for both wheels and sdists."""
+        purl = "pkg:pypi/demo@1.0-1"
+        assert matches_distribution_filename(
+            "demo-1.0.post1-py3-none-any.whl", purl
+        )
+        assert matches_distribution_filename("demo-1.0.post1.tar.gz", purl)
+
+    def test_epoch_and_local_version_normalize(self) -> None:
+        """Epochs keep the '!' separator; local versions keep '+'."""
+        purl = "pkg:pypi/demo@1!2.0+local"
+        assert matches_distribution_filename(
+            "demo-1!2.0+local-py3-none-any.whl", purl
+        )
+        assert (
+            matches_distribution_filename(
+                "demo-1!2.0+local-1.0.0.tar.gz", "pkg:pypi/demo@1!2.0+local"
+            )
+            is False
+        )
+
+    def test_invalid_version_not_supported(self) -> None:
+        """Coordinates that do not parse as PEP 440 fail closed."""
+        assert not purl_is_supported("pkg:pypi/demo@notaversion!")
+        assert not matches_distribution_filename(
+            "demo-1.0-py3-none-any.whl", "pkg:pypi/demo@notaversion!"
+        )
+
+    def test_leading_v_strips(self) -> None:
+        """A leading v is normalized away per PEP 440."""
+        purl = "pkg:pypi/demo@v1.0"
+        assert matches_distribution_filename("demo-1.0-py3-none-any.whl", purl)
+
+
+class TestLiteralAndNormalizedSpellings:
+    """Legacy literal spellings match alongside PEP 440-normalized ones."""
+
+    def test_rev_spelling_matches_both_directions(self) -> None:
+        """pkg:pypi/widget@1.0rev1 matches 1.0rev1 and 1.0.post1 archives."""
+        purl = "pkg:pypi/widget@1.0rev1"
+        assert matches_distribution_filename("widget-1.0rev1.tar.gz", purl)
+        assert matches_distribution_filename("widget-1.0.post1.tar.gz", purl)
+        purl = "pkg:pypi/widget@1.0.post1"
+        assert matches_distribution_filename("widget-1.0rev1.tar.gz", purl)
+        assert matches_distribution_filename("widget-1.0.post1.tar.gz", purl)
+
+    def test_tgz_suffix_supported(self) -> None:
+        """The legacy .tgz alias is a distribution suffix like .tar.gz."""
+        assert is_distribution_filename("foo-1.0.tgz")
+        purl = "pkg:pypi/foo@1.0"
+        assert matches_distribution_filename("foo-1.0.tgz", purl)
+        assert matches_distribution_filename("foo-1.0.tar.gz", purl)
+
+
+class TestAmbiguousInterpretations:
+    """Filenames interpretable as two different projects match neither."""
+
+    def test_widget_1_2_matches_nothing(self) -> None:
+        """widget-1-2.tar.gz is widget@1.post2 or widget-1@2: ambiguous."""
+        assert not matches_distribution_filename(
+            "widget-1-2.tar.gz", "pkg:pypi/widget@1.post2"
+        )
+        assert not matches_distribution_filename(
+            "widget-1-2.tar.gz", "pkg:pypi/widget-1@2"
+        )
+
+    def test_unambiguous_rev_spelling_still_matches(self) -> None:
+        """widget-1.0rev1.tar.gz has exactly one reading."""
+        assert matches_distribution_filename(
+            "widget-1.0rev1.tar.gz", "pkg:pypi/widget@1.0.post1"
+        )
+
+
+class TestAmbiguityVersionCap:
+    """Version-length limits must not hide a valid ambiguous interpretation."""
+
+    def test_long_spelling_still_ambiguous(self) -> None:
+        """A 65-char version spelling does not escape the ambiguity veto."""
+        v = "0" * 62 + "1"
+        name = f"widget-{v}-2.tar.gz"
+        assert not matches_distribution_filename(name, "pkg:pypi/widget@1.post2")
+        assert not matches_distribution_filename(name, f"pkg:pypi/widget-{v}@2")
+
+    def test_unambiguous_long_spelling_still_matches(self) -> None:
+        """A long literal spelling matches its own coordinate."""
+        v = "0" * 62 + "1"
+        name = f"widget-{v}.tar.gz"
+        assert matches_distribution_filename(name, f"pkg:pypi/widget@{v}")

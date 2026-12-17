@@ -13,6 +13,7 @@ EXTRACT_RESULT_FILENAME = "extract-result.json"
 PUBLISH_RESULT_FILENAME = "publish-result.json"
 REGISTER_RESULT_FILENAME = "register-result.json"
 FILTER_REPORT_FILENAME = "filter-report.json"
+PUBLISH_ROLES_FILENAME = "publish-roles.json"
 
 BUILD_INDEX_MEDIA_TYPE = "application/vnd.lightwell.build-index.v1+json"
 

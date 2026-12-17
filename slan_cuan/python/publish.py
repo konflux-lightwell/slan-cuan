@@ -7,11 +7,24 @@ is CLI-backed via ``slan_cuan.pulp.cli`` (``PULP_BIN``).
 
 Before uploading anything, every filename is checked against the target
 repository's latest version. A filename already present is skipped only
-when its sha256 matches the local file; different bytes under the same
-filename fail the publish before any upload (``--allow-content-replace``
-swaps the stale unit out atomically in the association step instead).
-After association the repository is re-read and must hold exactly the
-local bytes, so a green publish never leaves stale content staged.
+when its sha256 matches the local file. When the bytes differ, what
+happens is decided by ``--content-collision-policy``:
+
+- ``error`` (default): fail the publish before any upload;
+- ``replace``: swap the stale unit out atomically (remove from the
+  repository, destroy the holding versions, orphan-clean the stale href,
+  re-upload);
+- ``skip``: keep the published bytes, skip this build's file with a
+  warning (counted and reported);
+- ``skip-transitive``: like ``skip`` but only for files whose purl is in
+  the build-index ``extraPurls`` (the frozen ride-along closure); any
+  other mismatch fails closed. Files whose filename also matches the
+  build-index ``purls`` (primary + produced) are always treated as
+  primary and fail closed.
+
+Identical content is always skipped regardless of policy. After association the
+repository is re-read and must hold exactly the local bytes for the files
+that were uploaded, so a green publish never leaves stale content staged.
 
 Discovery uses ``slan_cuan.python.pypi.is_distribution_filename`` so
 sidecars (``.asc``, ``.sha256`` etc.) are never separate content units.
@@ -36,13 +49,29 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import click
+from packaging.version import InvalidVersion, Version
 
-from slan_cuan.models import PUBLISH_RESULT_FILENAME, GlobalContext, PublishResult
+from slan_cuan.models import (
+    PUBLISH_RESULT_FILENAME,
+    PUBLISH_ROLES_FILENAME,
+    GlobalContext,
+    PublishResult,
+)
 from slan_cuan.pulp.clients.python import PulpPythonClient
+from slan_cuan.pulp.constants import (
+    COLLISION_POLICY_REPLACE,
+    COLLISION_POLICY_SKIP,
+    COLLISION_POLICY_SKIP_TRANSITIVE,
+    PYTHON_COLLISION_POLICIES,
+)
 from slan_cuan.pulp.exceptions import PulpError
 from slan_cuan.pulp.models import PulpConfig, PythonRepositoryState
+from slan_cuan.pulp.policy import collision_policy_option
 from slan_cuan.python.pypi import (
     is_distribution_filename,
+    matches_distribution_filename,
+    parse_pypi_purl,
+    purl_is_supported,
 )
 from slan_cuan.snapshot import snapshot_component_images
 from slan_cuan.utils import safe_json_load, write_tekton_result
@@ -209,7 +238,7 @@ def _print_dry_run(
     artifacts: tuple[PythonArtifact, ...],
     upload_workers: int,
     pulp_labels: dict[str, str],
-    allow_content_replace: bool = False,
+    content_collision_policy: str = "error",
     allow_missing_attestations: bool = False,
 ) -> None:
     """Echo what a dry-run would do."""
@@ -231,12 +260,16 @@ def _print_dry_run(
         )
     )
     click.echo(
-        "Existing filenames: skipped when sha256 matches; "
-        + (
-            "replaced when sha256 differs (--allow-content-replace)"
-            if allow_content_replace
-            else "publish fails when sha256 differs"
-        )
+        "Existing filenames: skipped when sha256 matches; on sha256 "
+        "mismatch: "
+        + {
+            "error": "publish fails",
+            "replace": "stale unit is replaced",
+            "skip": "file is skipped (counted and reported)",
+            "skip-transitive": "extraPurls closure files are skipped, "
+            "anything else fails",
+        }.get(content_collision_policy, content_collision_policy)
+        + " (--content-collision-policy)"
     )
     click.echo(
         f"\ndry-run: would upload {len(artifacts)} artifact(s) to {pulp_url}"
@@ -268,8 +301,24 @@ class _PublishPlan:
 
     to_upload: tuple[PythonArtifact, ...]
     identical: tuple[PythonArtifact, ...]
+    skipped_conflict: tuple[PythonArtifact, ...]
     stale_hrefs: tuple[str, ...]
     replaced: tuple[str, ...]
+
+
+def _coordinate_pairs(purls: tuple[str, ...]) -> set[tuple[str, Version]]:
+    """Return (canonical name, Version) pairs for mappable coordinates."""
+    pairs: set[tuple[str, Version]] = set()
+    for purl in purls:
+        coord = parse_pypi_purl(purl)
+        if not coord:
+            continue
+        _, canonical_name, version = coord
+        try:
+            pairs.add((canonical_name, Version(version)))
+        except InvalidVersion:
+            continue
+    return pairs
 
 
 def _plan_against_repository(
@@ -277,16 +326,25 @@ def _plan_against_repository(
     repo: PythonRepositoryState,
     artifacts: list[PythonArtifact],
     *,
-    allow_content_replace: bool,
+    content_collision_policy: str,
+    primary_purls: tuple[str, ...] = (),
+    extra_purls: tuple[str, ...] = (),
 ) -> _PublishPlan:
-    """Decide, per filename, whether to skip, upload, or replace.
+    """Decide per filename whether to skip, upload, or replace.
 
     Runs before any upload so a conflict never leaves a partial publish.
+
+    ``content_collision_policy`` is one of the ``PYTHON_COLLISION_POLICIES``
+    values. ``primary_purls`` and ``extra_purls`` carry the build-index
+    primary/produced and ride-along lists; both are consulted only for
+    ``skip-transitive``. A filename matching both is treated as primary
+    (fails closed): purls win over extraPurls.
 
     Raises:
         click.ClickException: Two local files share a filename with
             different content, or a filename exists in the repository with
-            different content and ``allow_content_replace`` is not set.
+            different content under ``error`` (or ``skip-transitive`` for
+            any file not uniquely attributable to extraPurls).
 
     """
     seen: dict[str, str] = {}
@@ -300,10 +358,41 @@ def _plan_against_repository(
 
     to_upload: list[PythonArtifact] = []
     identical: list[PythonArtifact] = []
+    skipped_conflict: list[PythonArtifact] = []
     stale: list[str] = []
     replaced: list[str] = []
     conflicts: list[str] = []
     done: set[str] = set()
+    primary_supported = any(purl_is_supported(purl) for purl in primary_purls)
+    shared: set[tuple[str, Version]] = set()
+    if content_collision_policy == COLLISION_POLICY_SKIP_TRANSITIVE:
+        for role, purls in (
+            ("purls", primary_purls),
+            ("extraPurls", extra_purls),
+        ):
+            for purl in purls:
+                if not purl_is_supported(purl):
+                    click.echo(
+                        f"Warning: build-index {role} entry {purl!r} produced "
+                        "no usable filename match; files it may produce "
+                        "will fail closed"
+                    )
+        primary_pairs = _coordinate_pairs(primary_purls)
+        shared = primary_pairs & _coordinate_pairs(extra_purls)
+        if shared:
+            click.echo(
+                "Warning: build-index purls and extraPurls name the same "
+                "project coordinates ("
+                + ", ".join(f"{n}=={v}" for n, v in sorted(shared))
+                + "); no conflicted file for them may skip, "
+                "policy will fail closed"
+            )
+        if not primary_pairs:
+            click.echo(
+                "Warning: content collision policy 'skip-transitive' found "
+                "no usable filename match for the build-index purls; "
+                "every conflicted file will fail closed"
+            )
     for artifact in artifacts:
         if artifact.filename in done:
             continue
@@ -315,11 +404,29 @@ def _plan_against_repository(
             to_upload.append(artifact)
             continue
         if any(row.sha256 == artifact.sha256 for row in existing):
-            click.echo(
-                f"Skipping {artifact.filename} - identical content already "
-                f"in Pulp (sha256 {artifact.sha256})"
-            )
+            others = sum(1 for row in existing if row.sha256 != artifact.sha256)
+            if others:
+                click.echo(
+                    f"Warning: {artifact.filename} is identical to some "
+                    f"published unit(s), but {others} other unit(s) with "
+                    "different bytes also exist under the same filename; "
+                    "keeping published content, not uploading"
+                )
+            else:
+                click.echo(
+                    f"Skipping {artifact.filename} - identical content already "
+                    f"in Pulp (sha256 {artifact.sha256})"
+                )
             identical.append(artifact)
+            continue
+        if (
+            len(existing) > 1
+            and content_collision_policy != COLLISION_POLICY_REPLACE
+        ):
+            conflicts.append(
+                f"{artifact.filename} (multiple content units in Pulp; "
+                "refusing to guess)"
+            )
             continue
         remote = ", ".join(row.sha256 for row in existing)
         click.echo(
@@ -327,21 +434,50 @@ def _plan_against_repository(
             f"DIFFERENT content\n  Local sha256:  {artifact.sha256}\n"
             f"  Remote sha256: {remote}"
         )
-        if not allow_content_replace:
-            conflicts.append(artifact.filename)
+        if content_collision_policy == COLLISION_POLICY_REPLACE:
+            # Collect every stale href (duplicates included): the replace
+            # removes all of them in the same repository version that adds
+            # the new unit.
+            stale.extend(row.pulp_href for row in existing)
+            replaced.append(artifact.filename)
+            to_upload.append(artifact)
             continue
-        stale.extend(row.pulp_href for row in existing)
-        replaced.append(artifact.filename)
-        to_upload.append(artifact)
+        skip = content_collision_policy == COLLISION_POLICY_SKIP or (
+            content_collision_policy == COLLISION_POLICY_SKIP_TRANSITIVE
+            and primary_supported
+            and not shared
+            and any(
+                matches_distribution_filename(artifact.filename, purl)
+                for purl in extra_purls
+            )
+            and not any(
+                matches_distribution_filename(artifact.filename, purl)
+                for purl in primary_purls
+            )
+        )
+        if skip:
+            click.echo(
+                f"WARNING: {artifact.filename} already exists in Pulp with "
+                "DIFFERENT content; keeping the published bytes and "
+                "skipping this build's file "
+                f"(content collision policy '{content_collision_policy}')"
+            )
+            skipped_conflict.append(artifact)
+            continue
+        conflicts.append(artifact.filename)
 
     if conflicts:
         raise click.ClickException(
-            f"{len(conflicts)} file(s) already exist in Pulp with different "
-            f"content and --allow-content-replace is not set: "
-            f"{', '.join(conflicts)}. Nothing was uploaded."
+            f"{len(conflicts)} blocked file(s) under content collision "
+            f"policy '{content_collision_policy}': {', '.join(conflicts)}. "
+            "Nothing was uploaded."
         )
     return _PublishPlan(
-        tuple(to_upload), tuple(identical), tuple(stale), tuple(replaced)
+        tuple(to_upload),
+        tuple(identical),
+        tuple(skipped_conflict),
+        tuple(stale),
+        tuple(replaced),
     )
 
 
@@ -392,6 +528,54 @@ def _verify_published(
         )
 
 
+def _load_publish_roles(
+    files_dir: Path,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Read the extract-filter build-index roles for ``skip-transitive``.
+
+    Returns the ``purls`` and ``extraPurls`` lists written by
+    extract-filter next to the payload directory. Fails closed because a
+    ride-along wheel misclassified as a primary would be silently
+    skipped under a policy written for frozen closure content.
+
+    Raises:
+        click.ClickException: The file is missing, unreadable, or malformed.
+
+    """
+    roles_path = files_dir / PUBLISH_ROLES_FILENAME
+    if not roles_path.is_file():
+        raise click.ClickException(
+            f"content collision policy 'skip-transitive' requires "
+            f"{PUBLISH_ROLES_FILENAME} next to the payload (written by "
+            "extract-filter); it is missing. Nothing was uploaded."
+        )
+    try:
+        roles = json.loads(roles_path.read_text(encoding="utf-8"))
+        extra = roles["extraPurls"]
+        purls = roles["purls"]
+
+    except (json.JSONDecodeError, KeyError, TypeError) as exc:
+        raise click.ClickException(
+            f"{PUBLISH_ROLES_FILENAME} is malformed: {exc}. Nothing was uploaded."
+        ) from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise click.ClickException(
+            f"{PUBLISH_ROLES_FILENAME} could not be read: {exc}. "
+            "Nothing was uploaded."
+        ) from exc
+    if not isinstance(extra, list) or not isinstance(purls, list):
+        raise click.ClickException(
+            f"{PUBLISH_ROLES_FILENAME} is malformed: 'extraPurls' and "
+            "'purls' must be lists. Nothing was uploaded."
+        )
+    if not all(isinstance(p, str) for p in (*purls, *extra)):
+        raise click.ClickException(
+            f"{PUBLISH_ROLES_FILENAME} is malformed: purl entries must "
+            "be strings. Nothing was uploaded."
+        )
+    return tuple(purls), tuple(extra)
+
+
 def _upload_to_pulp_via_cli(
     ctx: GlobalContext,
     config: PulpConfig,
@@ -401,16 +585,17 @@ def _upload_to_pulp_via_cli(
     pulp_labels: dict[str, str],
     upload_workers: int,
     allow_empty: bool = False,
-    allow_content_replace: bool = False,
+    content_collision_policy: str = "error",
     allow_missing_attestations: bool = False,
 ) -> tuple[PublishResult, int, int]:
     """Upload orphans and associate via ``hosted-pulp`` CLI.
 
     Existing repository content is checked first: identical filenames are
-    skipped, different content fails (or is replaced with
-    ``allow_content_replace``), and the result is verified afterwards.
-    Files about to be uploaded must carry an attestation unless
-    ``allow_missing_attestations``.
+    skipped, different bytes fail under ``error`` (default), are replaced
+    under ``replace``, and are skipped under ``skip`` (any file) or
+    ``skip-transitive`` (extraPurls closure files only). The result is
+    verified afterwards for the files that were uploaded. Files about to be
+    uploaded must carry an attestation unless ``allow_missing_attestations``.
     """
     uploaded = 0
     skipped = 0
@@ -436,6 +621,9 @@ def _upload_to_pulp_via_cli(
             distribution=pulp_python_repository,
             artifacts_uploaded=0,
             artifacts_skipped=skipped,
+            artifacts_identical=0,
+            artifacts_replaced=0,
+            artifacts_collision_skipped=0,
             coordinates=(),
             published_at=datetime.now(timezone.utc).isoformat(),
             repository_version=None,
@@ -444,13 +632,20 @@ def _upload_to_pulp_via_cli(
         )
         return publish_result, uploaded, skipped
 
+    primary_purls: tuple[str, ...] = ()
+    extra_purls: tuple[str, ...] = ()
+    if content_collision_policy == COLLISION_POLICY_SKIP_TRANSITIVE:
+        primary_purls, extra_purls = _load_publish_roles(build.files_dir)
+
     with PulpPythonClient(config, pulp_python_repository) as client:
         repo = client.get_repository(pulp_python_repository)
         plan = _plan_against_repository(
             client,
             repo,
             uploadable,
-            allow_content_replace=allow_content_replace,
+            content_collision_policy=content_collision_policy,
+            primary_purls=primary_purls,
+            extra_purls=extra_purls,
         )
         _require_attestations(
             plan.to_upload, allow_missing=allow_missing_attestations
@@ -487,16 +682,21 @@ def _publish_planned(
     uploaded = 0
     content_hrefs: list[str] = []
     skipped += len(plan.identical)
+    skipped += len(plan.skipped_conflict)
     uploadable = list(plan.to_upload)
 
     if not uploadable:
-        # Everything already published with identical content.
+        # Everything already published with identical content or skipped
+        # under a conflict policy.
         return (
             PublishResult(
                 pulp_url=pulp_url,
                 distribution=pulp_python_repository,
                 artifacts_uploaded=0,
                 artifacts_skipped=skipped,
+                artifacts_identical=len(plan.identical),
+                artifacts_replaced=len(plan.replaced),
+                artifacts_collision_skipped=len(plan.skipped_conflict),
                 coordinates=(),
                 published_at=datetime.now(timezone.utc).isoformat(),
                 repository_version=None,
@@ -556,6 +756,12 @@ def _publish_planned(
     click.echo(
         f"Attestations sent with upload: {attested} of {len(uploadable)} file(s)"
     )
+    if plan.skipped_conflict:
+        click.echo(
+            f"Skipped - collision, kept published "
+            f"({len(plan.skipped_conflict)}): "
+            + ", ".join(sorted(a.filename for a in plan.skipped_conflict))
+        )
 
     repository_version = None
     if content_hrefs and plan.stale_hrefs:
@@ -596,6 +802,9 @@ def _publish_planned(
         distribution=pulp_python_repository,
         artifacts_uploaded=uploaded,
         artifacts_skipped=skipped,
+        artifacts_identical=len(plan.identical),
+        artifacts_replaced=len(plan.replaced),
+        artifacts_collision_skipped=len(plan.skipped_conflict),
         coordinates=(),
         published_at=datetime.now(timezone.utc).isoformat(),
         repository_version=repository_version,
@@ -706,17 +915,9 @@ def _publish_planned(
     default=False,
     help="Allow publishing with zero artifacts.",
 )
-@click.option(
-    "--allow-content-replace",
-    is_flag=True,
-    default=False,
-    envvar="SLAN_CUAN_PYTHON_PUBLISH_ALLOW_CONTENT_REPLACE",
-    help=(
-        "Replace a filename already in the repository when its sha256 "
-        "differs from the local file (the stale unit is removed in the "
-        "same repository version that adds the new one). Use only for "
-        "staging/landing repositories. Default: fail, uploading nothing."
-    ),
+@collision_policy_option(
+    PYTHON_COLLISION_POLICIES,
+    "SLAN_CUAN_PYTHON_PUBLISH_CONTENT_COLLISION_POLICY",
 )
 @click.option(
     "--allow-missing-attestations",
@@ -746,7 +947,7 @@ def publish(
     upload_workers: int,
     pulp_task_timeout: float,
     allow_empty: bool,
-    allow_content_replace: bool,
+    content_collision_policy: str,
     allow_missing_attestations: bool,
 ) -> None:
     """Publish Python distributions to Pulp via hosted-pulp CLI."""
@@ -763,6 +964,11 @@ def publish(
         raise click.ClickException(f"Directory does not exist: {files_dir}")
     if not files_dir.is_dir():
         raise click.ClickException(f"Not a directory: {files_dir}")
+
+    if content_collision_policy == COLLISION_POLICY_SKIP_TRANSITIVE:
+        # Dry-run must fail the same way the real run would: a missing
+        # or malformed roles file is a release-blocking condition.
+        _load_publish_roles(files_dir)
 
     # Discover artifacts
     build = PythonBuildOutput.from_files_dir(files_dir)
@@ -800,7 +1006,7 @@ def publish(
             artifacts=build.artifacts,
             upload_workers=upload_workers,
             pulp_labels=pulp_labels,
-            allow_content_replace=allow_content_replace,
+            content_collision_policy=content_collision_policy,
             allow_missing_attestations=allow_missing_attestations,
         )
         return
@@ -814,7 +1020,7 @@ def publish(
         pulp_labels,
         upload_workers,
         allow_empty=allow_empty,
-        allow_content_replace=allow_content_replace,
+        content_collision_policy=content_collision_policy,
         allow_missing_attestations=allow_missing_attestations,
     )
 
@@ -832,6 +1038,11 @@ def publish(
             ctx.tekton_results_dir,
             "PUBLISH_RESULT_PATH",
             str(result_path),
+        )
+        write_tekton_result(
+            ctx.tekton_results_dir,
+            "ARTIFACTS_COLLISION_SKIPPED",
+            str(publish_result.artifacts_collision_skipped),
         )
 
     click.echo(f"Artifacts uploaded: {uploaded}")

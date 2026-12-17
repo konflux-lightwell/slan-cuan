@@ -15,11 +15,19 @@ creation and nothing in the release path consumes
 
 from __future__ import annotations
 
+import contextlib
+import json
+import os
+import tempfile
 from pathlib import Path
 
 import click
 
-from slan_cuan.models import GlobalContext, parse_image_ref
+from slan_cuan.models import (
+    PUBLISH_ROLES_FILENAME,
+    GlobalContext,
+    parse_image_ref,
+)
 from slan_cuan.oci import OrasError, pull
 from slan_cuan.provenance import (
     DEFAULT_PROVENANCE_KEY,
@@ -145,6 +153,13 @@ def extract_filter(
         images[0], registry_auth_file, verbose=ctx.verbose
     )
     purls = purls_from_index(index_data)
+    extra = index_data.get("extraPurls", [])
+    if not isinstance(extra, list) or not all(isinstance(p, str) for p in extra):
+        click.echo(
+            "Warning: build-index extraPurls missing/not a string list; "
+            "publishing roles file will carry no extraPurls",
+        )
+        extra = []
 
     kept, removed = apply_release_scope_filter(
         files_dir,
@@ -152,6 +167,33 @@ def extract_filter(
         publish_all,
         build_index_digest=build_index_digest,
     )
+
+    # 4. Record the roles so `slan-cuan python publish` can honour the
+    #    extraPurls (ride-along closure) collision policy without needing
+    #    registry access. This file decides which conflicts are tolerable,
+    #    so a stale or half-written one must never survive: write it to a
+    #    sibling temp file and atomically replace the destination. Any
+    #    failure fails the extraction closed.
+    roles_path = files_dir / PUBLISH_ROLES_FILENAME
+    tmp_fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{PUBLISH_ROLES_FILENAME}.tmp.", dir=files_dir
+    )
+    try:
+        with os.fdopen(tmp_fd, "w", encoding="utf-8") as tmp:
+            tmp.write(
+                json.dumps(
+                    {"purls": list(purls), "extraPurls": list(extra)},
+                    indent=2,
+                )
+                + "\n"
+            )
+        os.replace(tmp_name, roles_path)
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise click.ClickException(
+            f"could not write {PUBLISH_ROLES_FILENAME} for the payload: {exc}"
+        ) from exc
 
     if ctx.tekton_results_dir:
         write_tekton_result(

@@ -394,3 +394,44 @@ class TestApplyReleaseScopeFilter:
         assert (payload_dir / "extra_pkg-0.1.0-py3-none-any.whl").exists()
         assert not (payload_dir.parent / f"{payload_dir.name}-filtered").exists()
         assert not (payload_dir.parent / FILTER_REPORT_FILENAME).exists()
+
+
+class TestAmbiguousSdistInterpretations:
+    """Filenames interpretable as two projects are out of scope."""
+
+    def test_widget_1_2_excluded_from_scoped_release(
+        self, tmp_path: Path
+    ) -> None:
+        """widget-1-2.tar.gz is widget@1.post2 or widget-1@2: not matchable."""
+        payload = tmp_path / "files"
+        payload.mkdir()
+        ambiguous = "widget-1-2.tar.gz"
+        (payload / ambiguous).write_bytes(b"ambiguous sdist")
+
+        kept, removed = apply_release_scope_filter(
+            payload,
+            ["pkg:pypi/widget@1.post2"],
+            publish_all=False,
+        )
+
+        assert removed == 1
+        assert not (payload / ambiguous).exists()
+        assert (tmp_path / "files-filtered" / ambiguous).exists()
+
+    def test_unambiguous_rev_spelling_matches_scoped_release(
+        self, tmp_path: Path
+    ) -> None:
+        """widget-1.0rev1.tar.gz has exactly one reading and is kept."""
+        payload = tmp_path / "files"
+        payload.mkdir()
+        target = "widget-1.0rev1.tar.gz"
+        (payload / target).write_bytes(b"legacy-rev sdist")
+
+        kept, removed = apply_release_scope_filter(
+            payload,
+            ["pkg:pypi/widget@1.0.post1"],
+            publish_all=False,
+        )
+
+        assert (kept, removed) == (1, 0)
+        assert (payload / target).exists()

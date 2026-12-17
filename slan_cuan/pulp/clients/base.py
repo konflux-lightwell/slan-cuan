@@ -1,5 +1,6 @@
 """Base Pulp REST API client for repository operations."""
 
+import re
 import ssl
 from types import TracebackType
 from typing import Any, Self
@@ -29,6 +30,8 @@ from slan_cuan.pulp.tasks import (
     PulpTaskPoller,
 )
 from slan_cuan.pulp.utils import utc_timestamp
+
+_SHA256_HEX_RE = re.compile(r"[0-9a-fA-F]{64}")
 
 
 def _validate_auth(config: PulpConfig) -> None:
@@ -916,14 +919,14 @@ class PulpClientBase:
         )
         response_data = parse_json_dict(response, "Artifact", PulpError)
         sha256 = response_data.get("sha256")
-        if not isinstance(sha256, str) or not sha256:
+        if not isinstance(sha256, str) or not _SHA256_HEX_RE.fullmatch(sha256):
             raise PulpError(
                 f"Artifact response for {artifact_href} has no usable "
                 f"sha256 (got {sha256!r})",
                 status_code=response.status_code,
                 response_body=response.text,
             )
-        return sha256
+        return sha256.lower()
 
     def get_resource(self, resource_href: str) -> dict[str, object]:
         """Fetch the full detail record for any Pulp resource by href.
@@ -1075,10 +1078,20 @@ class PulpClientBase:
             )
 
             response_data = parse_json_dict(response, "Content list", PulpError)
-            page_results = response_data.get("results", [])
+            page_results = response_data.get("results")
             if not isinstance(page_results, list):
-                page_results = []
-
+                raise PulpError(
+                    "Content list response is missing a 'results' array",
+                    status_code=0,
+                    response_body=str(response_data)[:500],
+                )
+            for row in page_results:
+                if not isinstance(row, dict):
+                    raise PulpError(
+                        f"Content list response row is not an object: {row!r}",
+                        status_code=0,
+                        response_body=str(response_data)[:500],
+                    )
             all_results.extend(page_results)
 
             # Stop pagination if this page has fewer than page_size items

@@ -34,6 +34,7 @@ dependencies = [
     "fath-cuan >= 0.13.0",
     "httpx >= 0.27",
     "mmh3",
+    "packaging",
     "packageurl-python",
     "PyJWT[crypto] >= 2.8",
 ]
