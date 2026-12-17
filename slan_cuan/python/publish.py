@@ -677,7 +677,7 @@ def _publish_planned(
     skipped: int,
 ) -> tuple[PublishResult, int, int]:
     """Upload and associate the planned artifacts, then verify the result."""
-    from slan_cuan.pulp.cli import modify_python_repository, upload_python_content
+    from slan_cuan.pulp.cli import upload_python_content
 
     uploaded = 0
     content_hrefs: list[str] = []
@@ -779,21 +779,10 @@ def _publish_planned(
         repository_version = modified.repository_version
     elif content_hrefs:
         click.echo(f"Adding {len(content_hrefs)} content unit(s) to repository")
-        modify_result = modify_python_repository(
-            pulp_python_repository,
-            content_hrefs,
-            config,
-            verbose=ctx.verbose,
-        )
-        # modify returns task result; extract repository_version if present
-        if isinstance(modify_result, dict):
-            repository_version = modify_result.get(
-                "repository_version"
-            ) or modify_result.get("repositoryVersion")
-            if repository_version is not None:
-                repository_version = str(repository_version)
-            if ctx.verbose and repository_version:
-                click.echo(f"  -> repository version: {repository_version}")
+        modified = client.modify_repository(repo.pulp_href, content_hrefs)
+        repository_version = modified.repository_version
+        if ctx.verbose and repository_version:
+            click.echo(f"  -> repository version: {repository_version}")
 
     _verify_published(client, pulp_python_repository, plan.to_upload)
 

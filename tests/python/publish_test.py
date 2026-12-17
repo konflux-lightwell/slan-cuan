@@ -200,9 +200,8 @@ def test_happy_path_single_artifact(
     assert result.exit_code == 0, result.output
     assert "Artifacts uploaded: 1" in result.output
     assert (files_dir / "publish-result.json").is_file()
-    mock_mod.assert_called_once()
-    assert mock_mod.call_args[0][0] == "my-py-repo"
-    hrefs = mock_mod.call_args[0][1]
+    assert len(fake_pulp.modify_calls) == 1
+    hrefs = fake_pulp.modify_calls[0][1]
     assert "/content/new/pkg-1.0-py3-none-any.whl/" in hrefs
 
 
@@ -539,22 +538,31 @@ def test_only_new_files_are_uploaded_alongside_identical_ones(
     assert "Artifacts skipped: 1" in result.output
 
 
-@patch("slan_cuan.pulp.cli.modify_python_repository")
 @patch("slan_cuan.pulp.cli.upload_python_content")
 def test_publish_fails_when_pulp_does_not_hold_the_local_bytes(
-    mock_up: Mock, mock_mod: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+    mock_up: Mock,
+    tmp_path: Path,
+    fake_pulp: FakePythonClient,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A modify that leaves other bytes under the filename is not a success."""
     mock_up.side_effect = fake_pulp.stage
 
     def wrong_bytes(
-        repo: str, hrefs: list[str], config: object, **_: object
-    ) -> dict[str, object]:
+        repo_href: str,
+        add_content_unit_hrefs: list[str],
+        remove_content_unit_hrefs: list[str] | None = None,
+    ) -> ModifyResult:
         """Leave someone else's bytes under the filename."""
         fake_pulp.units[_WHL] = [("/content/other/", _sha(b"someone else"))]
-        return {}
+        return ModifyResult(
+            task_href="/tasks/1/",
+            state="completed",
+            repository_version="v1",
+            content_units_added=1,
+        )
 
-    mock_mod.side_effect = wrong_bytes
+    monkeypatch.setattr(fake_pulp, "modify_repository", wrong_bytes)
     files_dir = _one_wheel(tmp_path)
     result = _publish(files_dir)
     assert result.exit_code != 0
@@ -562,14 +570,25 @@ def test_publish_fails_when_pulp_does_not_hold_the_local_bytes(
     assert not (files_dir / "publish-result.json").exists()
 
 
-@patch("slan_cuan.pulp.cli.modify_python_repository")
 @patch("slan_cuan.pulp.cli.upload_python_content")
 def test_publish_fails_when_the_upload_never_lands(
-    mock_up: Mock, mock_mod: Mock, tmp_path: Path, fake_pulp: FakePythonClient
+    mock_up: Mock,
+    tmp_path: Path,
+    fake_pulp: FakePythonClient,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An association that adds nothing is detected by the re-read."""
     mock_up.side_effect = fake_pulp.stage
-    mock_mod.return_value = {}
+    monkeypatch.setattr(
+        fake_pulp,
+        "modify_repository",
+        lambda *a, **kw: ModifyResult(
+            task_href="/tasks/1/",
+            state="completed",
+            repository_version="v1",
+            content_units_added=0,
+        ),
+    )
     result = _publish(_one_wheel(tmp_path))
     assert result.exit_code != 0
     assert "does not hold the local content" in result.output
