@@ -265,7 +265,7 @@ spec:
         - name: caCertPath
           value: /mnt/trusted-ca/$(params.caTrustConfigMapKey)
     - name: upload
-      image: quay.io/light-factory/slan-cuan:latest@sha256:7f05392152078f273368e2b283e271dbacd1a320c774a3273bd28a5c45ae1b36
+      image: quay.io/light-factory/slan-cuan:latest@sha256:77bd66ba491ad66aedcaa554b45915fbe242bebb29f970d0ae3df887396b64a1
       imagePullPolicy: Always
       args:
         - javascript
